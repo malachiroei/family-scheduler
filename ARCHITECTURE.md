@@ -58,7 +58,4 @@ Table `family_learned_patterns`, unique on `(keyword, sender_or_group, child_nam
 
 ## Saturday rotation for Johnny
 
-`getSaturdayJohnnyAssignment` in `app/page.tsx`: 2-week cycle (weeks since `ROTATION_ANCHOR_WEEK_START`, mod 2).
-Ravid never walks on Saturday morning; the 08:00 slot alternates between amit and alin, and ravid's Saturday turn is always 13:00.
-Saturday A: amit morning, alin afternoon, ravid free. Saturday B: alin morning, ravid afternoon, amit free.
-Weekday walks are unchanged (amit 5, alin 3, ravid 4 per week), so totals cannot be perfectly equal under this rule.
+`getSaturdayJohnnyAssignment` in `app/page.tsx`. Through Saturday 2026-12-05 the historical 2-week cycle stays anchored at `ROTATION_ANCHOR_WEEK_START`. From Saturday 2026-12-12 a 6-week cycle starts at index 0 and repeats with modulo 6, with no end date. Ravid never walks on Saturday morning. Each of ravid, amit, and alin is exempt twice per cycle, and the 08:00 slot alternates evenly between amit and alin.

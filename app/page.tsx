@@ -1758,29 +1758,47 @@ const mergeRecurringTemplatesWithDefaults = (templates: RecurringTemplate[]) => 
 };
 
 /**
- * Saturday Johnny rotation: a strict 2-week cycle (week index modulo 2), see SATURDAY_JOHNNY_CYCLE below.
- * Built-in walks are generated in code (not stored), so changing the rule updates every existing week.
- * ROTATION_ANCHOR_WEEK_START is the week start (Sunday) of a "Saturday A" week; shift it by a week to move the cycle.
+ * Saturday Johnny rotation. Walks are generated in code, not stored.
+ *
+ * Through Saturday 2026-12-05 the historical 2-week cycle stays anchored at
+ * ROTATION_ANCHOR_WEEK_START, so those Saturdays are not rewritten.
+ * From Saturday 2026-12-12 (SATURDAY_JOHNNY_CYCLE_START) the 6-week cycle
+ * starts at index 0. Weeks since that Saturday's week-start are modulo 6,
+ * with no end date. Ravid never walks Saturday morning. Each child is exempt
+ * twice per cycle, and mornings alternate evenly between amit and alin.
  */
 const ROTATION_ANCHOR_WEEK_START = '2026-02-15T00:00:00';
-// Saturday rule: ravid NEVER walks Johnny on Saturday morning (08:00) — the morning alternates equally
-// between amit and alin. Ravid's Saturday turn is always the afternoon (13:00). A 2-week cycle gives
-// each of amit/alin exactly half of the Saturday mornings, and keeps the weekly total as even as the
-// fixed weekday pattern allows (alin takes the other afternoon, since she has the fewest weekday walks).
-//   Saturday A: amit morning, alin afternoon, ravid free
-//   Saturday B: alin morning, ravid afternoon, amit free
-const SATURDAY_JOHNNY_CYCLE: Array<{ morning: BaseChildKey; afternoon: BaseChildKey; free: BaseChildKey }> = [
+const SATURDAY_JOHNNY_CYCLE_START = '2026-12-12T00:00:00';
+type SaturdayJohnnyAssignment = { morning: BaseChildKey; afternoon: BaseChildKey; free: BaseChildKey };
+const LEGACY_SATURDAY_JOHNNY_CYCLE: SaturdayJohnnyAssignment[] = [
   { morning: 'amit', afternoon: 'alin', free: 'ravid' },
   { morning: 'alin', afternoon: 'ravid', free: 'amit' },
 ];
+const SATURDAY_JOHNNY_CYCLE: SaturdayJohnnyAssignment[] = [
+  { morning: 'amit', afternoon: 'alin', free: 'ravid' },
+  { morning: 'alin', afternoon: 'ravid', free: 'amit' },
+  { morning: 'amit', afternoon: 'ravid', free: 'alin' },
+  { morning: 'alin', afternoon: 'amit', free: 'ravid' },
+  { morning: 'alin', afternoon: 'ravid', free: 'amit' },
+  { morning: 'amit', afternoon: 'ravid', free: 'alin' },
+];
 
-const getSaturdayJohnnyAssignment = (weekStart: Date): { morning: BaseChildKey; afternoon: BaseChildKey; free: BaseChildKey } => {
-  const reference = new Date(ROTATION_ANCHOR_WEEK_START);
+const saturdayCycleIndex = (diffWeeks: number, length: number) =>
+  ((diffWeeks % length) + length) % length;
+
+const saturdayWeeksSince = (weekStart: Date, anchor: Date) => {
   const weekMs = 7 * 24 * 60 * 60 * 1000;
   // Math.round absorbs the 1-hour DST shift between local midnights.
-  const diffWeeks = Math.round((getWeekStart(weekStart).getTime() - reference.getTime()) / weekMs);
-  const index = ((diffWeeks % SATURDAY_JOHNNY_CYCLE.length) + SATURDAY_JOHNNY_CYCLE.length) % SATURDAY_JOHNNY_CYCLE.length;
-  return SATURDAY_JOHNNY_CYCLE[index];
+  return Math.round((getWeekStart(weekStart).getTime() - getWeekStart(anchor).getTime()) / weekMs);
+};
+
+const getSaturdayJohnnyAssignment = (weekStart: Date): SaturdayJohnnyAssignment => {
+  const diffWeeks = saturdayWeeksSince(weekStart, new Date(SATURDAY_JOHNNY_CYCLE_START));
+  if (diffWeeks >= 0) {
+    return SATURDAY_JOHNNY_CYCLE[saturdayCycleIndex(diffWeeks, SATURDAY_JOHNNY_CYCLE.length)];
+  }
+  const legacyDiff = saturdayWeeksSince(weekStart, new Date(ROTATION_ANCHOR_WEEK_START));
+  return LEGACY_SATURDAY_JOHNNY_CYCLE[saturdayCycleIndex(legacyDiff, LEGACY_SATURDAY_JOHNNY_CYCLE.length)];
 };
 
 const JOHNNY_WEEKDAY_PLAN: Array<{ dayIndex: number; morning: BaseChildKey; afternoon: BaseChildKey }> = [
