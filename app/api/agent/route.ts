@@ -36,8 +36,8 @@ import { applyGeminiKeyToProcessEnv, resolveGeminiApiKey, resolveOpenAIApiKey } 
 export const revalidate = 0;
 export const maxDuration = 30;
 
-const GEMINI_MODELS = ["gemini-3.8-flash"] as const;
-const GEMINI_TIMEOUT_MS = 45_000;
+const GEMINI_MODELS = ["gemini-2.5-flash"] as const;
+const GEMINI_TIMEOUT_MS = 8_000;
 const GEMINI_SAFETY = [
   { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
   { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
@@ -376,6 +376,7 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
 - category/type: אימון / יכולת גופנית / אימון משולב = "sport" (training). משחק בית / משחק חוץ = "game".
 - notes = מיקום, הסעה וכל מה שאינו הכותרת (למשל "סככה תלם · הסעה 15:30 אורט"). אל תזרוק טקסט קטן מתוך התא.
 - חלץ את כל התאים המלאים בחודש, לא רק השבוע הנוכחי. אל תמזג כמה ימים לאירוע אחד.
+- פלט קומפקטי: JSON בלבד, בלי markdown. ללוח חודשי transcript=null. כל אירוע רק date,time,end_time,title,type,notes.
 
 דפוסים שנלמדו (לידיעתך בלבד): ${learned}
 טיוטה נוכחית: ${JSON.stringify(draft)}
@@ -470,7 +471,8 @@ const callGeminiRest = async (
         generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
-          maxOutputTokens: 8192,
+          maxOutputTokens: 4096,
+          thinkingConfig: { thinkingBudget: 0 },
         },
         safetySettings: GEMINI_SAFETY,
       }),
@@ -572,9 +574,6 @@ const runModel = async (prompt: string, img: { data: string; mime: string } | nu
   const raw = (await callOpenAI(prompt, null)) ?? (await callGemini(prompt, null)) ?? "";
   return { raw, parsed: raw ? asRecord(extractJsonObject(raw)) : null };
 };
-
-const TRANSCRIBE_PROMPT =
-  'החזר JSON בלבד {"transcript":"..."} עם הטקסט המלא של הודעת הוואטסאפ שבתמונה, שורה לכל שורה, כולל כותרת הטווח והחודש (למשל לו"ז שבועי | 1-7 בנובמבר) וכל יום עם שעת ההתחלה. אל תדלג על שורה כמו "משחק בוגרות באולם, לבוא לעודד".';
 
 /* ---------- questions ---------- */
 
@@ -838,22 +837,6 @@ export async function POST(request: NextRequest) {
           modelRaw = read.raw;
           modelParsed = read.parsed;
           weekly = readHeaderSchedule([text, transcriptFrom(modelParsed), modelRaw]);
-          if (!weekly && image && !modelParsed) {
-            try {
-              const transcribed = (await callGemini(TRANSCRIBE_PROMPT, image)) ?? "";
-              modelRaw = modelRaw || transcribed;
-              const transcribedRecord = transcribed ? asRecord(extractJsonObject(transcribed)) : null;
-              if (!modelParsed && transcribedRecord) modelParsed = transcribedRecord;
-              weekly = readHeaderSchedule([
-                transcriptFrom(transcribedRecord),
-                transcribed,
-                text,
-                modelRaw,
-              ]);
-            } catch (error) {
-              console.error("Agent schedule parse error:", error);
-            }
-          }
         } catch (error) {
           console.error("Agent schedule parse error:", error);
           weekly = readHeaderSchedule([text, modelRaw]);

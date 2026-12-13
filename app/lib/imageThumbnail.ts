@@ -35,27 +35,21 @@ const encodeCanvas = (canvas: HTMLCanvasElement, mime: "image/webp" | "image/jpe
  * Compress a pasted/uploaded image to a ~10–25KB WebP/JPEG data URL (max 240px wide).
  * Returns undefined when canvas encoding is unavailable or the result is still too large.
  */
-/** Longest edge sent to the vision model — dense monthly Hebrew grids need 1600–2048px. */
-export const AGENT_IMAGE_MAX_EDGE = 2048;
-export const AGENT_IMAGE_QUALITY = 0.88;
+/** Longest edge sent to the vision model — 1400px JPEG stays readable and fits Hobby's 10s cap. */
+export const AGENT_IMAGE_MAX_EDGE = 1400;
+export const AGENT_IMAGE_QUALITY = 0.85;
 
 const pickVisionEncoding = (canvas: HTMLCanvasElement): { dataUrl: string; mime: string } | null => {
   const jpeg = encodeCanvas(canvas, "image/jpeg", AGENT_IMAGE_QUALITY);
+  if (jpeg.startsWith("data:image/jpeg")) return { dataUrl: jpeg, mime: "image/jpeg" };
   const webp = encodeCanvas(canvas, "image/webp", AGENT_IMAGE_QUALITY);
-  const jpegOk = jpeg.startsWith("data:image/jpeg");
-  const webpOk = webp.startsWith("data:image/webp");
-  if (jpegOk && webpOk) {
-    return webp.length < jpeg.length * 0.92 ? { dataUrl: webp, mime: "image/webp" } : { dataUrl: jpeg, mime: "image/jpeg" };
-  }
-  if (jpegOk) return { dataUrl: jpeg, mime: "image/jpeg" };
-  if (webpOk) return { dataUrl: webp, mime: "image/webp" };
+  if (webp.startsWith("data:image/webp")) return { dataUrl: webp, mime: "image/webp" };
   return null;
 };
 
 /**
- * Downscale a screenshot before POST /api/agent (max 2048px on the longest edge, JPEG/WebP @ 0.88)
- * so small Hebrew text in monthly calendar cells stays readable. Never upscales. Falls back to the
- * original data URL if canvas encoding fails.
+ * Downscale a screenshot before POST /api/agent (max 1400px on the longest edge, JPEG @ 0.85)
+ * so small Hebrew table text stays readable without a huge Vision payload. Never upscales.
  */
 export const prepareAgentImage = async (source: string): Promise<{ dataUrl: string; mime: string }> => {
   const fallbackMime = source.match(/^data:([^;]+);/)?.[1] || "image/jpeg";
