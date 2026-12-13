@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCrossFamilyMapping } from "@/app/lib/crossFamily";
 import { isFriendDeployment } from "@/app/lib/deployment";
 import {
+  deleteScheduleRows,
   getLinkedPostgres,
   insertScheduleRows,
   isLinkedFamilyConfigured,
@@ -13,6 +14,7 @@ import {
 } from "@/app/lib/db";
 import { IBBA_BNEI_YEHUDA, type IbbaLeagueKind } from "@/app/lib/ibasketballLeagues";
 import {
+  duplicateFixtureRows,
   findMatchingScheduleRow,
   IBASKETBALL_UPDATE_NOTE,
   inferTeamNameFromTitles,
@@ -165,29 +167,39 @@ const planWorkspaceChanges = (
 ) => {
   const toInsert: Array<{ id: string; title: string; date: string; metadata: unknown }> = [];
   const toUpdate: Array<{ id: string; date: string; metadata: unknown; time: string }> = [];
+  const toDelete: string[] = [];
+  const claimedIds = new Set<string>();
   let matched = 0;
+  const matchable = existing.map((row) => {
+    const meta = metaObject(row.metadata);
+    const type =
+      typeof meta.type === "string" && meta.type.trim()
+        ? meta.type
+        : typeof meta.category === "string"
+          ? meta.category
+          : null;
+    return {
+      ...row,
+      date: scheduleDateKey(row.date) || row.date,
+      notes: typeof meta.notes === "string" ? meta.notes : null,
+      type,
+    };
+  });
   for (const game of games) {
-    const matchable = existing.map((row) => {
-      const meta = metaObject(row.metadata);
-      const type =
-        typeof meta.type === "string" && meta.type.trim()
-          ? meta.type
-          : typeof meta.category === "string"
-            ? meta.category
-            : null;
-      return {
-        ...row,
-        date: scheduleDateKey(row.date) || row.date,
-        notes: typeof meta.notes === "string" ? meta.notes : null,
-        type,
-      };
-    });
-    const match = findMatchingScheduleRow(game, matchable);
+    const match = findMatchingScheduleRow(game, matchable, claimedIds);
     if (!match) {
       toInsert.push(rowForGame(game, child, source));
       continue;
     }
     matched += 1;
+    if (match.id) claimedIds.add(match.id);
+    const extras = duplicateFixtureRows(game, match, matchable, claimedIds);
+    for (const extra of extras) {
+      if (extra.id) {
+        claimedIds.add(extra.id);
+        toDelete.push(extra.id);
+      }
+    }
     const meta = metaObject(match.metadata);
     const oldTime = rowTime(match);
     if (scheduleDateKey(match.date) === scheduleDateKey(game.date) && oldTime === game.time) continue;
@@ -206,7 +218,7 @@ const planWorkspaceChanges = (
       },
     });
   }
-  return { toInsert, toUpdate, matched };
+  return { toInsert, toUpdate, toDelete, matched };
 };
 
 const applyPlan = async (
@@ -218,6 +230,7 @@ const applyPlan = async (
   const writes: Array<Promise<unknown>> = [];
   if (plan.toInsert.length) writes.push(insertScheduleRows(plan.toInsert, client));
   if (plan.toUpdate.length) writes.push(updateScheduleRows(plan.toUpdate, client));
+  if (plan.toDelete.length) writes.push(deleteScheduleRows(plan.toDelete, client));
   if (writes.length) await Promise.all(writes);
 };
 

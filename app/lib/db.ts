@@ -300,6 +300,27 @@ export async function insertScheduleRows(
   });
 }
 
+export async function deleteScheduleRows(ids: string[], client?: PgClient | null): Promise<number> {
+  if (!ids.length) return 0;
+  assertUuidIds(ids);
+  const db = client ?? getPostgres();
+  if (!db) {
+    throw new Error("Missing database configuration");
+  }
+  return withDbRetry(async () => {
+    try {
+      return await db.begin(async (tx) => {
+        await tx`SELECT set_config('statement_timeout', '25000', true)`;
+        const result = await tx`DELETE FROM schedule WHERE id::text = ANY(${ids}::text[])`;
+        return result.count;
+      });
+    } catch (error) {
+      logDbError(error);
+      throw error;
+    }
+  });
+}
+
 export async function updateScheduleRows(
   rows: Array<{ id: string; date: string; metadata: unknown; time?: string }>,
   client?: PgClient | null,
