@@ -186,6 +186,31 @@ assert.equal(rowMatchesAssignees({ child_id: "ariel", metadata: {} }, ["אריא
 assert.equal(rowMatchesAssignees({ metadata: { child: "aryal" } }, ["אריאל", "ariel"]), true);
 assert.equal(rowMatchesAssignees({ metadata: { child_name: "אריאל" } }, ["ariel"]), true);
 assert.equal(rowMatchesAssignees({ metadata: { child: "alon" } }, ["אריאל"]), false);
+assert.equal(rowMatchesAssignees({ metadata: { child: "child1" } }, ["אריאל"]), false);
+
+const mergeRosterIntoAliases = (aliases, roster) => {
+  const wanted = new Set(expandChildAliases(aliases));
+  const extra = [...aliases];
+  let writeChild = null;
+  for (const member of roster) {
+    const tokens = [member.key, member.name, member.pushName, ...(member.aliases ?? [])]
+      .map((value) => String(value ?? "").trim())
+      .filter(Boolean);
+    if (!tokens.length) continue;
+    if (!expandChildAliases(tokens).some((token) => wanted.has(token))) continue;
+    extra.push(...tokens);
+    if (member.key && !writeChild) writeChild = member.key;
+  }
+  return { aliases: expandChildAliases(extra), writeChild };
+};
+const friendsAriel = mergeRosterIntoAliases(
+  ["אריאל", "ariel", "aryal"],
+  [{ key: "child1", name: "אריאל", aliases: ["אריאל", "child1"] }, { key: "child2", name: "אלון", aliases: ["אלון", "child2"] }],
+);
+assert.equal(friendsAriel.writeChild, "child1");
+assert.equal(rowMatchesAssignees({ metadata: { child: "child1" } }, friendsAriel.aliases), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "אריאל" } }, friendsAriel.aliases), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "child2" } }, friendsAriel.aliases), false);
 
 const pickScored = (game, fixtures, minScore) => {
   const scored = fixtures

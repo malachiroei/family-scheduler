@@ -146,6 +146,40 @@ export const rowMatchesAssignees = (
   return have.some((token) => wanted.has(token));
 };
 
+export type RosterMemberTokens = {
+  key?: string | null;
+  name?: string | null;
+  pushName?: string | null;
+  aliases?: Array<string | null | undefined> | null;
+};
+
+const rosterMemberTokens = (member: RosterMemberTokens): string[] =>
+  [member.key, member.name, member.pushName, ...(member.aliases ?? [])]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
+
+/**
+ * Friends calendar stores Ariel as roster key `child1` (display name אריאל).
+ * Merge that DB's family_roster keys/aliases into the match list, and prefer the roster key on writes.
+ */
+export const mergeRosterIntoAliases = (
+  aliases: Array<string | null | undefined>,
+  roster: RosterMemberTokens[],
+): { aliases: string[]; writeChild: string | null } => {
+  const wanted = new Set(expandChildAliases(aliases));
+  const extra: string[] = [...aliases.map((value) => String(value ?? "").trim()).filter(Boolean)];
+  let writeChild: string | null = null;
+  for (const member of roster) {
+    const tokens = rosterMemberTokens(member);
+    if (!tokens.length) continue;
+    if (!expandChildAliases(tokens).some((token) => wanted.has(token))) continue;
+    extra.push(...tokens);
+    const key = String(member.key ?? "").trim();
+    if (key && !writeChild) writeChild = key;
+  }
+  return { aliases: expandChildAliases(extra), writeChild };
+};
+
 export const decodeHtmlEntities = (raw: string): string =>
   String(raw ?? "")
     .replace(/&quot;|&#34;/g, '"')

@@ -13,15 +13,18 @@ import {
   withDbRetry,
 } from "@/app/lib/db";
 import { IBBA_BNEI_YEHUDA, type IbbaLeagueKind } from "@/app/lib/ibasketballLeagues";
+import { FAMILY_ROSTER_STATE_KEY } from "@/app/lib/familyMembers";
 import {
   duplicateFixtureRows,
   findMatchingScheduleRow,
   IBASKETBALL_UPDATE_NOTE,
   inferTeamNameFromTitles,
+  mergeRosterIntoAliases,
   parseUploadedIbasketballFile,
   rowMatchesAssignees,
   scheduleDateKey,
   type IbasketballGame,
+  type RosterMemberTokens,
 } from "@/app/lib/ibasketballSync";
 import { mergeEventNotes, normalizeGridTime } from "@/app/lib/monthlyCalendar";
 import { isSpreadsheetUpload } from "@/app/lib/parseFixtureWorkbook";
@@ -58,6 +61,32 @@ const rowTime = (row: ScheduleRow): string => {
     normalizeGridTime(String(meta.time ?? meta.startTime ?? row.start_time ?? "")) ??
     String(meta.time ?? row.start_time ?? "")
   );
+};
+
+const loadRosterMembers = async (run: typeof sql): Promise<RosterMemberTokens[]> => {
+  try {
+    const result = await withDbRetry(() => run<{ payload: unknown }>`
+      SELECT payload FROM scheduler_state WHERE state_key = ${FAMILY_ROSTER_STATE_KEY} LIMIT 1
+    `);
+    const payload = result.rows[0]?.payload;
+    const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const members = Array.isArray(obj.members) ? obj.members : [];
+    const out: RosterMemberTokens[] = [];
+    for (const item of members) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      const aliases = Array.isArray(row.aliases) ? row.aliases.map((value) => String(value ?? "")) : [];
+      out.push({
+        key: typeof row.key === "string" ? row.key : "",
+        name: typeof row.name === "string" ? row.name : "",
+        pushName: typeof row.pushName === "string" ? row.pushName : "",
+        aliases,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 };
 
 const loadGameRows = async (
@@ -241,6 +270,7 @@ const planWorkspaceChanges = (
         eventDate: game.date,
         dayIndex: weekdayIndexUtc(game.date),
         type: meta.type === "game" || meta.type === "sport" ? meta.type : "game",
+        child,
         notes: mergeEventNotes(typeof meta.notes === "string" ? meta.notes : null, IBASKETBALL_UPDATE_NOTE),
       },
     });
@@ -378,20 +408,27 @@ export async function POST(request: NextRequest) {
     let added = 0;
     let updated = 0;
     let matched = 0;
+    let removed = 0;
 
     for (const target of targets) {
-      const existing = target.useLinked
-        ? await loadGameRows(linkedSql, target.aliases)
-        : await loadGameRows(sql, target.aliases);
-      const plan = planWorkspaceChanges(parsed.games, existing, target.child, "ibasketball");
+      const run = target.useLinked ? linkedSql : sql;
+      const roster = await loadRosterMembers(run);
+      const merged = mergeRosterIntoAliases(target.aliases, roster);
+      const writeChild = merged.writeChild || target.child;
+      const existing = await loadGameRows(run, merged.aliases);
+      const plan = planWorkspaceChanges(parsed.games, existing, writeChild, "ibasketball");
       await applyPlan(plan, target.useLinked);
       added += plan.toInsert.length;
       updated += plan.toUpdate.length;
       matched += plan.matched;
-      perTarget.push(`${target.label}: נוספו ${plan.toInsert.length}, עודכנו ${plan.toUpdate.length}`);
+      removed += plan.toDelete.length;
+      const deleted = plan.toDelete.length;
+      perTarget.push(
+        `${target.label}: נוספו ${plan.toInsert.length}, עודכנו ${plan.toUpdate.length}${deleted ? `, נמחקו כפילים ${deleted}` : ""}`,
+      );
     }
 
-    const message = `${player} · ${league} · ${parsed.team} — נמצאו ${parsed.games.length} משחקים בקובץ — הותאמו ${matched} קיימים — נוספו ${added} — עודכנו ${updated}${
+    const message = `${player} · ${league} · ${parsed.team} — נמצאו ${parsed.games.length} משחקים בקובץ — הותאמו ${matched} קיימים — נוספו ${added} — עודכנו ${updated}${removed ? ` — נמחקו כפילים ${removed}` : ""}${
       perTarget.length > 1 ? ` (${perTarget.join("; ")})` : ""
     }.`;
 
