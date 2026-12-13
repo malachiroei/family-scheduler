@@ -24,12 +24,12 @@ import {
 } from "@/app/lib/weeklyScheduleParse";
 import {
   classifyMonthlyActivity,
-  extractEndTime,
   isPdfUpload,
   mergeEventNotes,
   monthlyGridSelfChecks,
   normalizeGridTime,
   resolveHebrewGridDate,
+  similarEventTitles,
 } from "@/app/lib/monthlyCalendar";
 import { applyGeminiKeyToProcessEnv, resolveGeminiApiKey, resolveOpenAIApiKey } from "@/app/lib/llmKeys";
 
@@ -152,8 +152,7 @@ const sanitizeEvent = (raw: unknown, todayIso = israelNow().iso): DraftEvent => 
   const title = str(o.title, 280);
   const location = str(o.location ?? o.place ?? o.venue, 80);
   const shuttle = str(o.shuttle ?? o.transport, 120);
-  const endTime = extractEndTime(o);
-  const notes = mergeEventNotes(str(o.notes, 240), endTime ? `עד ${endTime}` : null, location, shuttle);
+  const notes = mergeEventNotes(str(o.notes, 240), location, shuttle);
   const classified = title ? classifyMonthlyActivity(title, notes) : "other";
   const type = normalizeType(o.type) ?? (classified === "other" ? null : classified);
   return {
@@ -168,15 +167,19 @@ const sanitizeEvent = (raw: unknown, todayIso = israelNow().iso): DraftEvent => 
 };
 
 const dedupeEvents = (events: DraftEvent[]) => {
-  const seen = new Set<string>();
-  return events.filter((e) => {
-    // Fully empty rows are noise; rows missing date/time are kept so we can ask about them.
-    if (!e.date && !e.time && !e.title) return false;
-    const key = `${e.date}|${e.time}|${(e.title ?? "").toLowerCase()}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const out: DraftEvent[] = [];
+  for (const event of events) {
+    if (!event.date && !event.time && !event.title) continue;
+    const duplicate = out.some(
+      (prev) =>
+        prev.date === event.date &&
+        prev.time === event.time &&
+        similarEventTitles(prev.title ?? "", event.title ?? ""),
+    );
+    if (duplicate) continue;
+    out.push(event);
+  }
+  return out;
 };
 
 const sanitizeDraft = (raw: unknown, roster: FamilyRoster): Draft => {
@@ -374,7 +377,7 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
 - time = שעת ההתחלה (17:40 מתוך 17:40-20:00). end_time = שעת הסיום (20:00).
 - title לפי הפעילות והמקום, למשל "אימון כדורסל - תלם", "יכולת גופנית - סככה תלם", "משחק חוץ מול אליצור רמלה".
 - category/type: אימון / יכולת גופנית / אימון משולב = "sport" (training). משחק בית / משחק חוץ = "game".
-- notes = מיקום, הסעה וכל מה שאינו הכותרת (למשל "סככה תלם · הסעה 15:30 אורט"). אל תזרוק טקסט קטן מתוך התא.
+- notes = מיקום והסעה בלבד (למשל "סככה תלם · הסעה 15:30 אורט"). אל תכפיל את שעת הסיום או את המיקום בתוך notes.
 - חלץ את כל התאים המלאים בחודש, לא רק השבוע הנוכחי. אל תמזג כמה ימים לאירוע אחד.
 - פלט קומפקטי: JSON בלבד, בלי markdown. ללוח חודשי transcript=null. כל אירוע רק date,time,end_time,title,type,notes.
 
@@ -1048,7 +1051,7 @@ export async function POST(request: NextRequest) {
           league: e.league ?? draft.league ?? null,
           eventDate: date,
           source: draft.import_kind === "fixtures" ? "fixtures" : "agent",
-          notes: e.notes ?? null,
+          notes: mergeEventNotes(e.notes),
         }),
       });
     }
@@ -1067,16 +1070,27 @@ export async function POST(request: NextRequest) {
     for (const candidate of candidates) {
       const kidKeys = roster.getMemberKeysFromChildField(candidate.child);
       const newMins = timeMinutes(candidate.time);
+      const sameAssignee = (rawChild: string) => {
+        const oldKeys = roster.getMemberKeysFromChildField(rawChild);
+        return kidKeys.some((key) => oldKeys.includes(key)) || rawChild === candidate.child;
+      };
       const isDup = existingRows.some((row) => {
         const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
-        return (
-          String(row.title ?? "") === candidate.title &&
-          String(row.date ?? "") === candidate.date &&
-          String(meta.time ?? "") === candidate.time &&
-          String(meta.child ?? "") === candidate.child
-        );
+        if (String(row.date ?? "") !== candidate.date) return false;
+        const oldTime = normalizeGridTime(String(meta.time ?? meta.startTime ?? "")) ?? String(meta.time ?? "");
+        if (oldTime !== candidate.time) return false;
+        if (!sameAssignee(String(meta.child ?? meta.child_id ?? ""))) return false;
+        return similarEventTitles(String(row.title ?? ""), candidate.title);
       });
       if (isDup) continue;
+      const queuedDup = saved.some(
+        (row) =>
+          row.date === candidate.date &&
+          row.time === candidate.time &&
+          sameAssignee(row.child) &&
+          similarEventTitles(row.title, candidate.title),
+      );
+      if (queuedDup) continue;
       if (isGameLike(candidate.title)) {
         const alreadyHaveGame = existingRows.some((row) => {
           if (String(row.date ?? "") !== candidate.date) return false;

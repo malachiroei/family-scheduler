@@ -48,18 +48,57 @@ export const extractEndTime = (raw: Record<string, unknown>): string | null => {
   return match ? normalizeGridTime(match[1]) : null;
 };
 
+const END_TIME_NOTE_RE = /^עד\s+\d{1,2}[:.]\d{2}$/u;
+const END_TIME_INLINE_RE = /\s*עד\s+\d{1,2}[:.]\d{2}\s*/gu;
+const TITLE_STOP = new Set(["ו", "של", "עם", "מול", "ב", "ל", "את", "על", "the", "and"]);
+
+const noteTokens = (value: string): string[] =>
+  value
+    .split(/\s*[·|,;]\s*/)
+    .map((token) => token.replace(END_TIME_INLINE_RE, " ").replace(/\s+/g, " ").trim())
+    .filter((token) => token && !END_TIME_NOTE_RE.test(token));
+
+/** Location + shuttle only. Drops repeated "עד 20:45" / location fragments. */
 export const mergeEventNotes = (...parts: Array<string | null | undefined>): string | null => {
-  const seen = new Set<string>();
   const out: string[] = [];
   for (const part of parts) {
-    const trimmed = (part ?? "").replace(/\s+/g, " ").trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(trimmed);
+    for (const token of noteTokens(part ?? "")) {
+      const key = token.toLowerCase();
+      const existing = out.findIndex((item) => {
+        const other = item.toLowerCase();
+        return other === key || other.includes(key) || key.includes(other);
+      });
+      if (existing === -1) {
+        out.push(token);
+        continue;
+      }
+      if (token.length > out[existing].length) out[existing] = token;
+    }
   }
   return out.length ? out.join(" · ").slice(0, 240) : null;
+};
+
+const titleWords = (title: string): string[] =>
+  [...new Set(
+    title
+      .toLowerCase()
+      .replace(/[-–—]/g, " ")
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((word) => word.length >= 2 && !TITLE_STOP.has(word)),
+  )];
+
+/** "אימון כדורסל" vs "אימון כדורסל - אורט" — same activity, not an exact string match. */
+export const similarEventTitles = (a: string, b: string): boolean => {
+  const left = titleWords(a);
+  const right = titleWords(b);
+  if (!left.length || !right.length) {
+    return a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+  }
+  const rightSet = new Set(right);
+  const leftSet = new Set(left);
+  const overlap = left.filter((word) => rightSet.has(word)).length;
+  if (overlap === 0) return false;
+  return overlap >= Math.min(2, Math.min(left.length, right.length)) || left.every((word) => rightSet.has(word)) || right.every((word) => leftSet.has(word));
 };
 
 export const classifyMonthlyActivity = (
@@ -115,9 +154,15 @@ export const monthlyGridSelfChecks = (): string[] => {
   expect("pdf", isPdfUpload("לוז-דצמבר.pdf", "application/pdf"), true);
   expect("xlsx", isPdfUpload("games.xlsx", "application/vnd.ms-excel"), false);
   const first = SAMPLE_HEBREW_MONTHLY_GRID.cells[0];
-  const notes = mergeEventNotes(`עד 20:00`, first.location, first.shuttle);
-  expect("notes", notes, "עד 20:00 · סככה תלם · הסעה 15:30 אורט");
-  expect("training", classifyMonthlyActivity("יכולת גופנית - סככה תלם", notes), "sport");
+  expect("notes-dedupe", mergeEventNotes("עד 20:45 · אורט · עד 20:45 · אורט", "אורט"), "אורט");
+  expect(
+    "notes-location-shuttle",
+    mergeEventNotes("עד 20:00", first.location, first.shuttle),
+    "סככה תלם · הסעה 15:30 אורט",
+  );
+  expect("similar-title", similarEventTitles("אימון כדורסל", "אימון כדורסל - אורט"), true);
+  expect("different-title", similarEventTitles("אימון כדורסל", "משחק חוץ מול אליצור"), false);
+  expect("training", classifyMonthlyActivity("יכולת גופנית - סככה תלם", "סככה תלם"), "sport");
   expect(
     "game",
     classifyMonthlyActivity("משחק חוץ מול אליצור רמלה", "הסעה 16:45 אורט · שמעוני"),
