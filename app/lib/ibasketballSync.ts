@@ -1,4 +1,5 @@
 import { compactLeagueLabel } from "./fixtureLeague";
+import { similarEventTitles } from "./monthlyCalendar";
 import {
   IBBA_BNEI_YEHUDA,
   detectIbbaLeagueKind,
@@ -226,22 +227,47 @@ const rowMatchesOpponent = (game: IbasketballGame, row: MatchableRow): boolean =
   return opponentAppearsIn(hay, game.opponent) || (ident.opponent ? teamsMatch(ident.opponent, game.opponent) : false);
 };
 
+const calendarDayNumber = (iso: string): number | null => {
+  const key = scheduleDateKey(iso);
+  const m = key.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000;
+};
+
+const datesWithinOneDay = (a: unknown, b: unknown): boolean => {
+  const left = calendarDayNumber(String(a ?? ""));
+  const right = calendarDayNumber(String(b ?? ""));
+  if (left == null || right == null) return false;
+  return Math.abs(left - right) <= 1;
+};
+
 const fixtureScore = (game: IbasketballGame, row: MatchableRow): number => {
   const hay = `${row.title ?? ""}\n${row.notes ?? ""}`;
   const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
   const opp = rowMatchesOpponent(game, row);
   const roundHit = Boolean(game.round && ident.round && game.round === ident.round);
   const homeAwayHit = Boolean(ident.homeAway && ident.homeAway === game.homeAway);
-  if (roundHit && (opp || scheduleDateKey(row.date) === scheduleDateKey(game.date))) return 4;
-  if (opp) return 3;
+  const exactTitle = normalizeTeamKey(String(row.title ?? "")) === normalizeTeamKey(game.title);
+  const similarTitle = similarEventTitles(String(row.title ?? ""), game.title);
+  if (roundHit && (opp || datesWithinOneDay(row.date, game.date))) return 4;
+  if (opp || exactTitle) return 3;
+  if (roundHit && similarTitle) return 3;
   if (homeAwayHit && /משחק/.test(hay)) return 2;
   if (isFixtureGameRow(row)) return 1;
   return 0;
 };
 
+const pickScored = <T extends MatchableRow>(game: IbasketballGame, fixtures: T[], minScore: number): T | undefined => {
+  const scored = fixtures
+    .map((row) => ({ row, score: fixtureScore(game, row) }))
+    .filter((item) => item.score >= minScore)
+    .sort((a, b) => b.score - a.score);
+  return scored[0]?.row;
+};
+
 /**
- * Match by child (already filtered) + date + מחזור/opponent/משחק.
- * Never uses start_time. If this child has exactly one fixture that day, take it.
+ * Match by child (already filtered) + מחזור/opponent/title. Never uses start_time.
+ * Same calendar day first, then ±1 day (UTC vs Israel midnight), then identity only.
  */
 export const findMatchingScheduleRow = <T extends MatchableRow>(
   game: IbasketballGame,
@@ -249,41 +275,44 @@ export const findMatchingScheduleRow = <T extends MatchableRow>(
   claimedIds?: Set<string>,
 ): T | undefined => {
   const date = scheduleDateKey(game.date);
-  const pool = rows.filter((row) => {
-    if (claimedIds && row.id && claimedIds.has(String(row.id))) return false;
-    return scheduleDateKey(row.date) === date;
-  });
-  const fixtures = pool.filter(isFixtureGameRow);
-  if (fixtures.length === 1) return fixtures[0];
-  if (!fixtures.length) return undefined;
+  const unclaimed = rows.filter((row) => !(claimedIds && row.id && claimedIds.has(String(row.id))));
+  const sameDay = unclaimed.filter((row) => scheduleDateKey(row.date) === date && isFixtureGameRow(row));
+  if (sameDay.length === 1) return sameDay[0];
+  const sameDayHit = pickScored(game, sameDay, 1);
+  if (sameDayHit) return sameDayHit;
 
-  const scored = fixtures
-    .map((row) => ({ row, score: fixtureScore(game, row) }))
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score);
-  return scored[0]?.row;
+  const nearby = unclaimed.filter(
+    (row) => isFixtureGameRow(row) && datesWithinOneDay(row.date, game.date) && scheduleDateKey(row.date) !== date,
+  );
+  const nearbyHit = pickScored(game, nearby, 3);
+  if (nearbyHit) return nearbyHit;
+
+  const identity = unclaimed.filter((row) => {
+    if (!isFixtureGameRow(row)) return false;
+    const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
+    const exactTitle = normalizeTeamKey(String(row.title ?? "")) === normalizeTeamKey(game.title);
+    const roundOpp = Boolean(game.round && ident.round && game.round === ident.round && rowMatchesOpponent(game, row));
+    return exactTitle || roundOpp;
+  });
+  return pickScored(game, identity, 3);
 };
 
 export const duplicateFixtureRows = <T extends MatchableRow>(
   game: IbasketballGame,
-  matched: T,
+  matched: Pick<T, "id"> | T,
   rows: T[],
   claimedIds?: Set<string>,
 ): T[] => {
-  const date = scheduleDateKey(game.date);
   const matchedId = matched.id != null ? String(matched.id) : "";
   return rows.filter((row) => {
     if (row === matched) return false;
     if (row.id != null && String(row.id) === matchedId) return false;
     if (claimedIds && row.id && claimedIds.has(String(row.id))) return false;
-    if (scheduleDateKey(row.date) !== date) return false;
     if (!isFixtureGameRow(row)) return false;
-    const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
-    const hay = `${row.title ?? ""}\n${row.notes ?? ""}`;
-    const opp = rowMatchesOpponent(game, row);
-    const roundHit = Boolean(game.round && ident.round && game.round === ident.round);
-    const sameHomeGame = Boolean(ident.homeAway && ident.homeAway === game.homeAway && /משחק/.test(hay));
-    return opp || roundHit || sameHomeGame;
+    if (!datesWithinOneDay(row.date, game.date) && scheduleDateKey(row.date) !== scheduleDateKey(game.date)) {
+      return false;
+    }
+    return fixtureScore(game, row) >= 3;
   });
 };
 

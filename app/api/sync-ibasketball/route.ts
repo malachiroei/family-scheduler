@@ -36,6 +36,7 @@ type ScheduleRow = {
   id: string;
   title: string;
   date: string;
+  date_raw?: string | null;
   start_time?: string | null;
   child_id?: string | null;
   metadata: Record<string, unknown> | null;
@@ -67,7 +68,7 @@ const loadGameRows = async (
   const whereGames = (includeStart: boolean, includeChildId: boolean) => {
     if (includeStart && includeChildId) {
       return run<ScheduleRow>`
-        SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time, child_id
+        SELECT id::text AS id, title, "date"::text AS date_raw, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time, child_id
         FROM schedule
         WHERE (
           metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -83,7 +84,7 @@ const loadGameRows = async (
     }
     if (includeStart) {
       return run<ScheduleRow>`
-        SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time
+        SELECT id::text AS id, title, "date"::text AS date_raw, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time
         FROM schedule
         WHERE (
           metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -98,7 +99,7 @@ const loadGameRows = async (
       `;
     }
     return run<ScheduleRow>`
-      SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata
+      SELECT id::text AS id, title, "date"::text AS date_raw, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata
       FROM schedule
       WHERE (
         metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -138,6 +139,7 @@ const loadGameRows = async (
       return {
         ...row,
         date:
+          scheduleDateKey(row.date_raw) ||
           scheduleDateKey(row.date) ||
           scheduleDateKey(meta.eventDate) ||
           scheduleDateKey(meta.event_date) ||
@@ -192,7 +194,12 @@ const planWorkspaceChanges = (
           : null;
     return {
       ...row,
-      date: scheduleDateKey(row.date) || scheduleDateKey(meta.eventDate) || scheduleDateKey(meta.event_date) || row.date,
+      date:
+        scheduleDateKey(row.date_raw) ||
+        scheduleDateKey(row.date) ||
+        scheduleDateKey(meta.eventDate) ||
+        scheduleDateKey(meta.event_date) ||
+        row.date,
       notes: typeof meta.notes === "string" ? meta.notes : null,
       type,
     };
@@ -200,7 +207,15 @@ const planWorkspaceChanges = (
   for (const game of games) {
     const match = findMatchingScheduleRow(game, matchable, claimedIds);
     if (!match) {
-      toInsert.push(rowForGame(game, child, source));
+      const inserted = rowForGame(game, child, source);
+      toInsert.push(inserted);
+      const extras = duplicateFixtureRows(game, { id: "", title: game.title, date: game.date }, matchable, claimedIds);
+      for (const extra of extras) {
+        if (extra.id) {
+          claimedIds.add(extra.id);
+          toDelete.push(extra.id);
+        }
+      }
       continue;
     }
     matched += 1;

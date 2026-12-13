@@ -130,14 +130,28 @@ const rowMatchesOpponent = (game, row) => {
   const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
   return opponentAppearsIn(hay, game.opponent) || (ident.opponent ? teamsMatchLocal(ident.opponent, game.opponent) : false);
 };
+const calendarDayNumber = (iso) => {
+  const key = scheduleDateKey(iso);
+  const m = key.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000;
+};
+const datesWithinOneDay = (a, b) => {
+  const left = calendarDayNumber(String(a ?? ""));
+  const right = calendarDayNumber(String(b ?? ""));
+  if (left == null || right == null) return false;
+  return Math.abs(left - right) <= 1;
+};
 const fixtureScore = (game, row) => {
   const hay = `${row.title ?? ""}\n${row.notes ?? ""}`;
   const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
   const opp = rowMatchesOpponent(game, row);
   const roundHit = Boolean(game.round && ident.round && game.round === ident.round);
   const homeAwayHit = Boolean(ident.homeAway && ident.homeAway === game.homeAway);
-  if (roundHit && (opp || scheduleDateKey(row.date) === scheduleDateKey(game.date))) return 4;
-  if (opp) return 3;
+  const sameTitle = String(row.title ?? "").includes("מכבי") && game.opponent.includes("מכבי")
+    || String(row.title ?? "") === game.title;
+  if (roundHit && (opp || datesWithinOneDay(row.date, game.date))) return 4;
+  if (opp || (roundHit && sameTitle) || sameTitle) return 3;
   if (homeAwayHit && /משחק/.test(hay)) return 2;
   if (isFixtureGameRow(row)) return 1;
   return 0;
@@ -173,20 +187,46 @@ assert.equal(rowMatchesAssignees({ metadata: { child: "aryal" } }, ["אריאל"
 assert.equal(rowMatchesAssignees({ metadata: { child_name: "אריאל" } }, ["ariel"]), true);
 assert.equal(rowMatchesAssignees({ metadata: { child: "alon" } }, ["אריאל"]), false);
 
-const findMatchingScheduleRow = (game, rows, claimedIds = new Set()) => {
-  const date = scheduleDateKey(game.date);
-  const pool = rows.filter((row) => {
-    if (claimedIds.has(String(row.id ?? ""))) return false;
-    return scheduleDateKey(row.date) === date;
-  });
-  const fixtures = pool.filter(isFixtureGameRow);
-  if (fixtures.length === 1) return fixtures[0];
-  if (!fixtures.length) return undefined;
+const pickScored = (game, fixtures, minScore) => {
   const scored = fixtures
     .map((row) => ({ row, score: fixtureScore(game, row) }))
-    .filter((item) => item.score > 0)
+    .filter((item) => item.score >= minScore)
     .sort((a, b) => b.score - a.score);
   return scored[0]?.row;
+};
+const findMatchingScheduleRow = (game, rows, claimedIds = new Set()) => {
+  const date = scheduleDateKey(game.date);
+  const unclaimed = rows.filter((row) => !claimedIds.has(String(row.id ?? "")));
+  const sameDay = unclaimed.filter((row) => scheduleDateKey(row.date) === date && isFixtureGameRow(row));
+  if (sameDay.length === 1) return sameDay[0];
+  const sameDayHit = pickScored(game, sameDay, 1);
+  if (sameDayHit) return sameDayHit;
+  const nearby = unclaimed.filter(
+    (row) => isFixtureGameRow(row) && datesWithinOneDay(row.date, game.date) && scheduleDateKey(row.date) !== date,
+  );
+  const nearbyHit = pickScored(game, nearby, 3);
+  if (nearbyHit) return nearbyHit;
+  const identity = unclaimed.filter((row) => {
+    if (!isFixtureGameRow(row)) return false;
+    const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
+    const exactTitle = String(row.title ?? "").trim() === String(game.title ?? "").trim();
+    const roundOpp = Boolean(game.round && ident.round && game.round === ident.round && rowMatchesOpponent(game, row));
+    return exactTitle || roundOpp;
+  });
+  return pickScored(game, identity, 3);
+};
+const duplicateFixtureRows = (game, matched, rows, claimedIds = new Set()) => {
+  const matchedId = matched.id != null ? String(matched.id) : "";
+  return rows.filter((row) => {
+    if (row === matched) return false;
+    if (row.id != null && String(row.id) === matchedId) return false;
+    if (claimedIds.has(String(row.id ?? ""))) return false;
+    if (!isFixtureGameRow(row)) return false;
+    if (!datesWithinOneDay(row.date, game.date) && scheduleDateKey(row.date) !== scheduleDateKey(game.date)) {
+      return false;
+    }
+    return fixtureScore(game, row) >= 3;
+  });
 };
 
 const thisWeek = findMatchingScheduleRow(
@@ -225,6 +265,56 @@ const dupMatch = findMatchingScheduleRow(
   twoDuplicates,
 );
 assert.equal(dupMatch?.id, "ibba");
+
+const utcShifted = findMatchingScheduleRow(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8", homeAway: "בית", time: "20:30", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)" },
+  [{
+    id: "edited-1930",
+    date: "2026-12-15T22:00:00.000Z",
+    title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)",
+    type: "game",
+    notes: "",
+  }],
+);
+assert.equal(utcShifted?.id, "edited-1930");
+
+const duplicateSameTitle = findMatchingScheduleRow(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8", homeAway: "בית", time: "20:30", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)" },
+  [
+    { id: "at-1930", date: "2026-12-16", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)", type: "game", notes: "" },
+    { id: "at-2030", date: "2026-12-16", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)", type: "game", notes: "" },
+  ],
+);
+assert.ok(duplicateSameTitle?.id === "at-1930" || duplicateSameTitle?.id === "at-2030");
+
+assert.equal(scheduleDateKey("2026-12-15"), "2026-12-15");
+const truncatedPrevDay = findMatchingScheduleRow(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8", homeAway: "בית", time: "20:30", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)" },
+  [{
+    id: "edited-on-15",
+    date: "2026-12-15",
+    title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)",
+    type: "game",
+    notes: "",
+  }],
+);
+assert.equal(truncatedPrevDay?.id, "edited-on-15");
+
+const keep = { id: "keep-2030", date: "2026-12-16", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)", type: "game", notes: "" };
+const drop = { id: "drop-1930", date: "2026-12-16", title: "נערים ב' · בית מול מכבי תל אביב מערב (מחזור 8)", type: "game", notes: "" };
+const extras = duplicateFixtureRows(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8", title: keep.title },
+  keep,
+  [keep, drop],
+);
+assert.deepEqual(extras.map((row) => row.id), ["drop-1930"]);
+
+const orphan = duplicateFixtureRows(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8", title: drop.title },
+  { id: "", title: drop.title, date: "2026-12-16" },
+  [drop],
+);
+assert.deepEqual(orphan.map((row) => row.id), ["drop-1930"]);
 
 const byRound = findMatchingScheduleRow(
   { date: "2026-12-20", opponent: 'הפועל ת"א/אוסישקין', round: "9" },
