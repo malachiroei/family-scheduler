@@ -22,13 +22,22 @@ import {
   remapEventDatesToHeaderRange,
   type WeeklyScheduleParse,
 } from "@/app/lib/weeklyScheduleParse";
+import {
+  classifyMonthlyActivity,
+  extractEndTime,
+  isPdfUpload,
+  mergeEventNotes,
+  monthlyGridSelfChecks,
+  normalizeGridTime,
+  resolveHebrewGridDate,
+} from "@/app/lib/monthlyCalendar";
 import { applyGeminiKeyToProcessEnv, resolveGeminiApiKey, resolveOpenAIApiKey } from "@/app/lib/llmKeys";
 
 export const revalidate = 0;
 export const maxDuration = 60;
 
 const GEMINI_MODELS = ["gemini-3.8-flash"] as const;
-const GEMINI_TIMEOUT_MS = 28_000;
+const GEMINI_TIMEOUT_MS = 45_000;
 const GEMINI_SAFETY = [
   { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
   { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
@@ -117,17 +126,10 @@ const israelNow = () => {
 
 const dayIndexOf = (iso: string) => weekdayIndexUtc(iso);
 
-const normalizeDate = (v: unknown): string | null => parseFlexibleDate(v);
+const normalizeDate = (v: unknown, todayIso = israelNow().iso): string | null =>
+  resolveHebrewGridDate(v, todayIso) ?? parseFlexibleDate(v);
 
-const normalizeTime = (v: unknown): string | null => {
-  if (typeof v !== "string") return null;
-  const m = v.trim().match(/^(\d{1,2})[:.](\d{2})/);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h > 23 || min > 59) return null;
-  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-};
+const normalizeTime = (v: unknown): string | null => normalizeGridTime(v);
 
 const normalizeChild = (v: unknown, roster: FamilyRoster): Child | null => {
   if (typeof v !== "string") return null;
@@ -137,22 +139,31 @@ const normalizeChild = (v: unknown, roster: FamilyRoster): Child | null => {
 const normalizeType = (v: unknown): EventType | null => {
   if (typeof v !== "string") return null;
   const s = v.trim().toLowerCase();
+  if (s === "training" || s === "אימון" || s === "practice") return "sport";
+  if (s === "משחק") return "game";
   return (TYPES as readonly string[]).includes(s) ? (s as EventType) : null;
 };
 
 const str = (v: unknown, max = 120) =>
   typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
 
-const sanitizeEvent = (raw: unknown): DraftEvent => {
+const sanitizeEvent = (raw: unknown, todayIso = israelNow().iso): DraftEvent => {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const title = str(o.title, 280);
+  const location = str(o.location ?? o.place ?? o.venue, 80);
+  const shuttle = str(o.shuttle ?? o.transport, 120);
+  const endTime = extractEndTime(o);
+  const notes = mergeEventNotes(str(o.notes, 240), endTime ? `עד ${endTime}` : null, location, shuttle);
+  const classified = title ? classifyMonthlyActivity(title, notes) : "other";
+  const type = normalizeType(o.type) ?? (classified === "other" ? null : classified);
   return {
-    date: normalizeDate(o.date),
-    time: normalizeTime(o.time),
-    title: str(o.title, 280),
-    type: normalizeType(o.type),
-    keyword: str(o.keyword, 40),
+    date: normalizeDate(o.date, todayIso),
+    time: normalizeTime(o.time ?? o.start_time ?? o.startTime),
+    title,
+    type,
+    keyword: str(o.keyword ?? o.category, 40),
     league: str(o.league, 80),
-    notes: str(o.notes, 240),
+    notes,
   };
 };
 
@@ -172,7 +183,7 @@ const sanitizeDraft = (raw: unknown, roster: FamilyRoster): Draft => {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const list = Array.isArray(o.events) ? o.events : [];
   return {
-    events: dedupeEvents(list.slice(0, 80).map(sanitizeEvent)),
+    events: dedupeEvents(list.slice(0, 120).map((item) => sanitizeEvent(item))),
     child_name: normalizeChild(o.child_name ?? o.child, roster),
     sender_or_group: str(o.sender_or_group, 80),
     needs_confirm: o.needs_confirm === true,
@@ -332,7 +343,7 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
         .join("; ") || "אין"
     : "אין";
   const hist = history.slice(-MAX_CONTEXT_TURNS).map((h) => `${h.role === "user" ? "משתמש" : "סוכן"}: ${h.content}`).join("\n");
-  return `אתה סוכן לו"ז משפחתי. חלץ את כל האירועים מהקלט (טקסט ו/או צילום מסך, לרוב הודעת וואטסאפ) ומזג עם הטיוטה הקיימת.
+  return `אתה סוכן לו"ז משפחתי. חלץ את כל האירועים מהקלט (טקסט ו/או צילום מסך / PDF, לרוב הודעת וואטסאפ או לוח חודשי) ומזג עם הטיוטה הקיימת.
 היום: ${now.iso} (${now.weekday}), אזור זמן Asia/Jerusalem.
 
 כללי חילוץ (קרא בקפידה, שורה אחר שורה):
@@ -349,11 +360,22 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
 - כלל ברזל: תספורת / וטרינר / חיסון לכלב, כל אירוע של הכלב, וכל מקרה ש"ג'וני"/"גוני" מופיע בשם איש הקשר או השיחה (למשל "מירב גוני ספרית") — לעולם child_name: null, גם אם כתוב "רועי רשמתי". כותרת האירוע יכולה להיות פשוט "תספורת". לאירועי כלב type="dog".
 - כרטיסיית תור מקופת חולים / מכבי / כללית / מאוחדת / "תור במרפאה" היא שיבוץ ליומן (לא ייעוץ רפואי). חלץ תאריך (גם 28/10/26), שעה, ושם המטופל אם כתוב על הכרטיס. אם השם הוא בן משפחה — זה child_name. כותרת: "תור במרפאה" (או שם הרופא/מכון אם כתוב), type="other".
 - child_name = בן משפחה אחד לכל ההודעה: ${roster.members.map((m) => `${m.key} (${m.name})`).join(", ")} — רק אם מוזכר במפורש בקלט החדש או בטיוטה. אחרת null. אל תנחש ואל תסיק לפי סוג הפעילות או לפי הדפוסים (ההחלטה בצד השרת).
-- סוגים: dog, gym, sport, lesson, dance. בחר את הקרוב ביותר (כדורסל/כדורגל = sport).
+- סוגים: dog, gym, sport, game, lesson, dance, other. כדורסל/כדורגל/אימון = sport. משחק בית/חוץ = game.
 - בחן תמיד קודם כל את החלק העליון ביותר של צילום המסך (שם קבוצת הוואטסאפ, שם השולח או כותרת השיחה) — הוא נותן את ההקשר לכל האירועים בצילום.
 - אסור להשתמש בכותרות גנריות כמו "פעילות", "אירוע", "פגישה" או "משימה". השתמש בשם הקבוצה/השיחה ובתוכן ההודעה כדי לתת כותרת משמעותית. אם הקבוצה עוסקת באימונים/משחקים (למשל "ילדות ב", "קט-סל", "נוער", "אימון", "משחקים") — כותרת האירוע "אימון כדורסל" (או "אימון" אם אין רמז לכדורסל), type="sport".
 - הקשר משפחתי (שמות נוכחיים): ${roster.memberDisplayNames.join(", ")}. עדיין אין לקבוע child_name בלי אזכור מפורש — ההצעה לשיוך נעשית בצד השרת.
 - title = כותרת קצרה לאירוע (למשל "אימון כדורסל"). keyword = מילה אחת/שתיים שמזהות את הפעילות או האדם (למשל "מאמן", "כדורסל", "קרל").
+
+לוח חודשי עברי (RTL) — אם התמונה/PDF היא טבלת חודש (רשת תאים, לא רשימת וואטסאפ):
+- כיוון הקריאה מימין לשמאל. עמודות הימים בסדר: ראשון, שני, שלישי, רביעי, חמישי, שישי, שבת (ראשון הוא העמודה הימנית ביותר).
+- בכל תא לא-ריק חלץ אירוע נפרד. תא ריק / רק מספר תאריך בלי שעות — דלג.
+- תא טיפוסי מכיל: תאריך כמו 6.12 / 7.12 / 2.1, טווח שעות כמו 17:40-20:00, סוג פעילות (יכולת גופנית / אימון משולב / אימון כדורסל / משחק חוץ / משחק בית), מיקום (תלם, סככה תלם, אורט, שמעוני), ולעיתים הסעה ("הסעה 15:30 אורט").
+- date = YYYY-MM-DD. אם כתוב 6.12 בלי שנה והיום בדצמבר — אותה שנה. אם כתוב 2.1 בלוח דצמבר (או אחרי תאריכי 12) — השנה הבאה. אל תדלג על תאי ינואר בסוף לוח דצמבר.
+- time = שעת ההתחלה (17:40 מתוך 17:40-20:00). end_time = שעת הסיום (20:00).
+- title לפי הפעילות והמקום, למשל "אימון כדורסל - תלם", "יכולת גופנית - סככה תלם", "משחק חוץ מול אליצור רמלה".
+- category/type: אימון / יכולת גופנית / אימון משולב = "sport" (training). משחק בית / משחק חוץ = "game".
+- notes = מיקום, הסעה וכל מה שאינו הכותרת (למשל "סככה תלם · הסעה 15:30 אורט"). אל תזרוק טקסט קטן מתוך התא.
+- חלץ את כל התאים המלאים בחודש, לא רק השבוע הנוכחי. אל תמזג כמה ימים לאירוע אחד.
 
 דפוסים שנלמדו (לידיעתך בלבד): ${learned}
 טיוטה נוכחית: ${JSON.stringify(draft)}
@@ -362,7 +384,7 @@ ${hist ? `היסטוריית שיחה:\n${hist}\n` : ""}קלט חדש מהמשת
 אם הקלט החדש מפנה לאירוע קודם בשיחה (למשל "תוסיף עוד אחד כזה מחר", "אותו דבר גם ביום שלישי"), שכפל את האירוע האחרון שנרשם בהיסטוריית השיחה (כותרת, שעה, ילד) עם התאריך/היום החדש שביקשו.
 אם הקלט החדש הוא תיקון/השלמה (למשל "18:00" או "ביום חמישי") — עדכן את האירוע המתאים בטיוטה והחזר את הרשימה המלאה של האירועים (כולל אלה שלא השתנו).
 החזר JSON בלבד בפורמט:
-{"sender_or_group": string|null, "child_name": ${roster.memberKeys.map((k) => `"${k}"`).join("|")}|null, "transcript": string|null, "events": [{"date": "YYYY-MM-DD"|null, "time": "HH:mm"|null, "title": string|null, "type": "dog|gym|sport|lesson|dance|other"|null, "keyword": string|null}]}`;
+{"sender_or_group": string|null, "child_name": ${roster.memberKeys.map((k) => `"${k}"`).join("|")}|null, "transcript": string|null, "events": [{"date": "YYYY-MM-DD"|null, "time": "HH:mm"|null, "end_time": "HH:mm"|null, "title": string|null, "type": "dog|gym|sport|game|lesson|dance|other"|null, "keyword": string|null, "notes": string|null, "location": string|null}]}`;
 };
 
 const extractJsonObject = (t: string) => {
@@ -448,7 +470,7 @@ const callGeminiRest = async (
         generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
-          maxOutputTokens: 4096,
+          maxOutputTokens: 8192,
         },
         safetySettings: GEMINI_SAFETY,
       }),
@@ -682,6 +704,10 @@ export async function POST(request: NextRequest) {
           .filter((h) => (h?.role === "user" || h?.role === "assistant") && typeof h.content === "string")
           .map((h) => ({ role: h.role as "user" | "assistant", content: String(h.content).slice(0, 800) }))
       : [];
+    const calendarCheckFailures = monthlyGridSelfChecks();
+    if (calendarCheckFailures.length) {
+      console.error("[agent] monthly calendar self-checks failed", calendarCheckFailures);
+    }
     const roster = await loadFamilyRoster();
     const previousDraft = sanitizeDraft(body.draft, roster);
     const senderEndpoint = typeof body.senderSubscriptionEndpoint === "string" ? body.senderSubscriptionEndpoint : "";
@@ -690,13 +716,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Text, image or spreadsheet is required" }, { status: 400 });
     }
 
-    const spreadsheetUploaded = Boolean(fileBase64) && isSpreadsheetUpload(fileName, fileMime || imageMime);
+    const pdfUploaded = Boolean(fileBase64) && isPdfUpload(fileName, fileMime);
+    const spreadsheetUploaded =
+      Boolean(fileBase64) && !pdfUploaded && isSpreadsheetUpload(fileName, fileMime || imageMime);
+    const vision = imageBase64
+      ? { data: imageBase64, mime: imageMime || "image/jpeg" }
+      : pdfUploaded
+        ? { data: fileBase64, mime: fileMime || "application/pdf" }
+        : null;
 
     // Shortcut: a short reply ("עמית", "כן, עבור רביד", "עבור אלין", or a bare "כן" to the last
-    // suggestion) answering the pending child question. No LLM needed; counts as a confirmation.
-    // Names explicitly written by the user ("סיון, עמית ואלין", or "כולם" = the whole family).
+    // suggestion) answering the pending child question. Names still count when the previous image is
+    // re-attached, so a follow-up "אלון" assigns the parsed grid to that child.
     const mentionedKids: Child[] =
-      imageBase64 || spreadsheetUploaded || text.length > 100
+      spreadsheetUploaded || text.length > 100
         ? []
         : /(^|\s)(כולם|כל המשפחה|כל בני המשפחה)(\s|$|[.,!])/.test(text)
           ? [...roster.memberKeys]
@@ -705,10 +738,8 @@ export async function POST(request: NextRequest) {
     const replyKids: Child[] | null = (() => {
       // Only while a draft is waiting for its owner, and only for a short free-text reply that does not
       // itself carry a new time (so a new schedule pasted mid-conversation still goes to the model).
-      if (imageBase64 || spreadsheetUploaded || previousDraft.events.length === 0 || text.length > 100) return null;
+      if (spreadsheetUploaded || previousDraft.events.length === 0 || text.length > 100) return null;
       if (/\d{1,2}[:.]\d{2}/.test(text)) return null;
-      // Free text like "זה תספורת לגוני תשבצי על רועי": the pending date/time stay as they are, and the
-      // reply is NOT re-parsed for date/time. One or more mentioned names are enough.
       if (mentionedKids.length >= 1) return mentionedKids;
       if (CONFIRM_YES_RE.test(text)) {
         const lastAssistant = [...history].reverse().find((h) => h.role === "assistant")?.content ?? "";
@@ -764,7 +795,7 @@ export async function POST(request: NextRequest) {
         league: parsed.league,
         team: parsed.team || null,
       };
-    } else if (replyChild) {
+    } else if (replyChild && !vision) {
       draft = { ...previousDraft, child_name: replyChild, needs_confirm: false };
       // The user clarified it is for Johnny: make the saved title say so ("תספורת" -> "תספורת לג'וני").
       if (/ג['׳’]?וני/.test(text)) {
@@ -780,13 +811,13 @@ export async function POST(request: NextRequest) {
     } else if (
       previousDraft.import_kind === "fixtures" &&
       previousDraft.events.length > 0 &&
-      !imageBase64 &&
+      !vision &&
       text.length < 100 &&
       !/\d{1,2}[:.]\d{2}/.test(text)
     ) {
       draft = { ...previousDraft };
     } else {
-      const image = imageBase64 ? { data: imageBase64, mime: imageMime } : null;
+      const image = vision;
       let modelRaw = "";
       let modelParsed: Record<string, unknown> | null = null;
       let weekly = image ? null : readHeaderSchedule([text]);
@@ -822,17 +853,21 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      const parsedRecord: Record<string, unknown> | null = weekly
-        ? weeklyToModelRaw(weekly, modelParsed)
-        : modelParsed
-          ? {
-              ...modelParsed,
-              events: remapEventDatesToHeaderRange(
-                Array.isArray(modelParsed.events) ? modelParsed.events : [],
-                [text, transcriptFrom(modelParsed), modelRaw].join("\n"),
-              ),
-            }
-          : null;
+      const modelEventCount = Array.isArray(modelParsed?.events) ? modelParsed.events.length : 0;
+      const parsedRecord: Record<string, unknown> | null =
+        vision && modelEventCount >= 3
+          ? modelParsed
+          : weekly
+            ? weeklyToModelRaw(weekly, modelParsed)
+            : modelParsed
+              ? {
+                  ...modelParsed,
+                  events: remapEventDatesToHeaderRange(
+                    Array.isArray(modelParsed.events) ? modelParsed.events : [],
+                    [text, transcriptFrom(modelParsed), modelRaw].join("\n"),
+                  ),
+                }
+              : null;
 
       if (!parsedRecord) {
         const err = new Error(
@@ -848,12 +883,20 @@ export async function POST(request: NextRequest) {
       // Never infer an owner from a greeting/acknowledgement ("היי רועי", "רועי רשמתי", "תודה רועי").
       // For screenshots the model may set child_name from a name written on the card.
       const verifiedModelChild =
-        fromModel.child_name && !imageBase64 && !isExplicitOwnerMention(text, fromModel.child_name, roster)
+        fromModel.child_name && !vision && !isExplicitOwnerMention(text, fromModel.child_name, roster)
           ? null
           : fromModel.child_name;
+      const fromComplete = fromModel.events.filter((event) => event.date && event.time).length;
+      const prevComplete = previousDraft.events.filter((event) => event.date && event.time).length;
+      const mergedEvents =
+        fromComplete > 0 && fromComplete >= prevComplete
+          ? fromModel.events
+          : prevComplete > 0
+            ? previousDraft.events
+            : fromModel.events;
       draft = {
-        events: fromModel.events.length > 0 ? fromModel.events : previousDraft.events,
-        child_name: verifiedModelChild ?? previousDraft.child_name,
+        events: mergedEvents,
+        child_name: replyChild ?? mentionedKids[0] ?? verifiedModelChild ?? previousDraft.child_name,
         sender_or_group: fromModel.sender_or_group ?? previousDraft.sender_or_group,
         needs_confirm: previousDraft.needs_confirm === true,
         import_kind: previousDraft.import_kind,
@@ -863,6 +906,16 @@ export async function POST(request: NextRequest) {
     }
 
     if (multiKids) draft.child_name = multiKids[0];
+    if (replyChild && /ג['׳’]?וני/.test(text)) {
+      draft.events = draft.events.map((e) => {
+        const base = (e.title ?? "").trim() || TYPE_LABEL[e.type ?? "dog"];
+        return {
+          ...e,
+          title: /ג['׳’]?וני/.test(base) ? base : `${base} לג'וני`,
+          type: e.type ?? "dog",
+        };
+      });
+    }
     if (draft.import_kind !== "fixtures") enrichGenericTitles(draft, text);
 
     // Dog / general family events on first sight: never trust a guessed owner (e.g. from "היי רועי"),

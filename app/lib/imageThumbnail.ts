@@ -35,12 +35,27 @@ const encodeCanvas = (canvas: HTMLCanvasElement, mime: "image/webp" | "image/jpe
  * Compress a pasted/uploaded image to a ~10–25KB WebP/JPEG data URL (max 240px wide).
  * Returns undefined when canvas encoding is unavailable or the result is still too large.
  */
-export const AGENT_IMAGE_MAX_EDGE = 1000;
-export const AGENT_IMAGE_QUALITY = 0.75;
+/** Longest edge sent to the vision model — dense monthly Hebrew grids need 1600–2048px. */
+export const AGENT_IMAGE_MAX_EDGE = 2048;
+export const AGENT_IMAGE_QUALITY = 0.88;
+
+const pickVisionEncoding = (canvas: HTMLCanvasElement): { dataUrl: string; mime: string } | null => {
+  const jpeg = encodeCanvas(canvas, "image/jpeg", AGENT_IMAGE_QUALITY);
+  const webp = encodeCanvas(canvas, "image/webp", AGENT_IMAGE_QUALITY);
+  const jpegOk = jpeg.startsWith("data:image/jpeg");
+  const webpOk = webp.startsWith("data:image/webp");
+  if (jpegOk && webpOk) {
+    return webp.length < jpeg.length * 0.92 ? { dataUrl: webp, mime: "image/webp" } : { dataUrl: jpeg, mime: "image/jpeg" };
+  }
+  if (jpegOk) return { dataUrl: jpeg, mime: "image/jpeg" };
+  if (webpOk) return { dataUrl: webp, mime: "image/webp" };
+  return null;
+};
 
 /**
- * Downscale a screenshot before POST /api/agent (max 1000×1000 JPEG @ 0.75) so OCR stays under the
- * serverless time limit. Falls back to the original data URL if canvas encoding fails.
+ * Downscale a screenshot before POST /api/agent (max 2048px on the longest edge, JPEG/WebP @ 0.88)
+ * so small Hebrew text in monthly calendar cells stays readable. Never upscales. Falls back to the
+ * original data URL if canvas encoding fails.
  */
 export const prepareAgentImage = async (source: string): Promise<{ dataUrl: string; mime: string }> => {
   const fallbackMime = source.match(/^data:([^;]+);/)?.[1] || "image/jpeg";
@@ -49,7 +64,8 @@ export const prepareAgentImage = async (source: string): Promise<{ dataUrl: stri
   }
   try {
     const img = await loadImage(source);
-    const scale = Math.min(1, AGENT_IMAGE_MAX_EDGE / Math.max(img.width, img.height, 1));
+    const longest = Math.max(img.width, img.height, 1);
+    const scale = longest > AGENT_IMAGE_MAX_EDGE ? AGENT_IMAGE_MAX_EDGE / longest : 1;
     const width = Math.max(1, Math.round(img.width * scale));
     const height = Math.max(1, Math.round(img.height * scale));
     const canvas = document.createElement("canvas");
@@ -57,11 +73,11 @@ export const prepareAgentImage = async (source: string): Promise<{ dataUrl: stri
     canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return { dataUrl: source, mime: fallbackMime };
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
-    const dataUrl = encodeCanvas(canvas, "image/jpeg", AGENT_IMAGE_QUALITY);
-    if (dataUrl.startsWith("data:image/jpeg")) {
-      return { dataUrl, mime: "image/jpeg" };
-    }
+    const encoded = pickVisionEncoding(canvas);
+    if (encoded) return encoded;
   } catch {
     // keep the original
   }

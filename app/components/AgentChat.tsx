@@ -1,9 +1,10 @@
 "use client";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, ChevronDown, FileSpreadsheet, History, ImagePlus, RotateCcw, Send, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, ChevronDown, FileSpreadsheet, FileText, History, ImagePlus, RotateCcw, Send, Sparkles, Trash2, X } from "lucide-react";
 import { childDisplayNames as fallbackChildDisplayNames } from "@/app/lib/familyMembers";
 import { AGENT_EXAMPLE_PROMPTS } from "@/app/lib/agentExamples";
 import { createImageThumbnail, prepareAgentImage } from "@/app/lib/imageThumbnail";
+import { isPdfUpload } from "@/app/lib/monthlyCalendar";
 
 type Msg = {
   role: "user" | "assistant";
@@ -31,7 +32,7 @@ const CHAT_HISTORY_STORAGE_KEY = "family-scheduler-agent-chat-history-v1";
 const CHAT_HISTORY_MAX_MESSAGES = 40;
 const CHAT_CONTEXT_MAX_MESSAGES = 10;
 const WELCOME_MESSAGE =
-  "היי! כתבו, העלו צילום מסך, או קובץ אקסל של משחקים ואני אשבץ בלו״ז אחרי שתאשרו מה שזיהיתי.";
+  "היי! כתבו, העלו צילום מסך, לוח חודשי או קובץ PDF/אקסל ואני אשבץ בלו״ז אחרי שתאשרו מה שזיהיתי.";
 
 const trimHistory = (list: Msg[]): Msg[] => list.slice(-CHAT_HISTORY_MAX_MESSAGES);
 
@@ -169,10 +170,19 @@ const groupMessages = (list: Msg[], now: number): MsgGroup[] => {
 };
 
 type SpreadsheetAttach = { dataUrl: string; name: string; mime: string };
+type PdfAttach = { dataUrl: string; name: string; mime: string };
+type PendingVision = {
+  dataUrl: string;
+  mime: string;
+  kind: "image" | "pdf";
+  fileName?: string;
+};
 
 const SPREADSHEET_RE = /\.(xlsx|xls|csv)$/i;
+const AGENT_FILE_MAX_BYTES = 4 * 1024 * 1024;
 const isSpreadsheetFile = (file: File) =>
   SPREADSHEET_RE.test(file.name) || /spreadsheet|excel|csv/i.test(file.type);
+const isPdfFile = (file: File) => isPdfUpload(file.name, file.type);
 type Draft = Record<string, unknown> | null;
 
 
@@ -223,6 +233,7 @@ export default function AgentChat({
   const [input, setInput] = useState("");
   const [image, setImage] = useState<string | null>(null); // data URL
   const [spreadsheet, setSpreadsheet] = useState<SpreadsheetAttach | null>(null);
+  const [pdf, setPdf] = useState<PdfAttach | null>(null);
   const [draft, setDraft] = useState<Draft>(null);
   const [quickReplies, setQuickReplies] = useState<string[]>([]);
   // Who the agent is asking to assign to: several can be toggled, then confirmed in one reply.
@@ -242,6 +253,7 @@ export default function AgentChat({
   const messagesRef = useRef<Msg[]>([]);
   const flushingRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
+  const pendingVisionRef = useRef<PendingVision | null>(null);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -395,6 +407,8 @@ export default function AgentChat({
     setConfirmClearHistory(false);
     setHistoryOpen(false);
     pendingRef.current.clear();
+    pendingVisionRef.current = null;
+    setPdf(null);
     try {
       window.localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, "[]");
     } catch {
@@ -427,13 +441,34 @@ export default function AgentChat({
 
   const attach = async (file: File | undefined | null) => {
     if (!file) return;
+    if (file.size > AGENT_FILE_MAX_BYTES) {
+      addMessage({
+        role: "assistant",
+        content: "הקובץ גדול מדי (מעל 4MB). נסו PDF קל יותר או צילום של העמוד.",
+        isError: true,
+      });
+      return;
+    }
     if (file.type.startsWith("image/")) {
       setSpreadsheet(null);
+      setPdf(null);
       setImage(await fileToBase64(file));
+      return;
+    }
+    if (isPdfFile(file)) {
+      setSpreadsheet(null);
+      setImage(null);
+      setPdf({
+        dataUrl: await fileToBase64(file),
+        name: file.name,
+        mime: file.type || "application/pdf",
+      });
       return;
     }
     if (isSpreadsheetFile(file)) {
       setImage(null);
+      setPdf(null);
+      pendingVisionRef.current = null;
       setSpreadsheet({
         dataUrl: await fileToBase64(file),
         name: file.name,
@@ -444,28 +479,52 @@ export default function AgentChat({
 
   const send = async (override?: string) => {
     const text = (override ?? input).trim();
-    if ((!text && !image && !spreadsheet) || busy) return;
+    if ((!text && !image && !spreadsheet && !pdf) || busy) return;
     const sentImage = image;
     const sentFile = spreadsheet;
+    const sentPdf = pdf;
     // Recent turns (failed replies excluded) so the model keeps multi-turn context.
     const history = messages
       .filter((m) => !m.isError && !m.source)
       .slice(-CHAT_CONTEXT_MAX_MESSAGES)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({
+        role: m.role,
+        content:
+          m.hasImage || m.image
+            ? `${m.content}\n[מצורפת תמונת לו״ז מהתור הקודם — קרא אותה שוב עבור הילד שצוין עכשיו]`
+            : m.content,
+      }));
     const [thumbnailUrl, agentImage] = sentImage
       ? await Promise.all([createImageThumbnail(sentImage), prepareAgentImage(sentImage)])
       : [undefined, null];
+    if (agentImage) {
+      pendingVisionRef.current = { dataUrl: agentImage.dataUrl, mime: agentImage.mime, kind: "image" };
+    } else if (sentPdf) {
+      pendingVisionRef.current = {
+        dataUrl: sentPdf.dataUrl,
+        mime: sentPdf.mime || "application/pdf",
+        kind: "pdf",
+        fileName: sentPdf.name,
+      };
+    }
+    const carriedVision = !sentImage && !sentPdf && !sentFile ? pendingVisionRef.current : null;
+    const visionForRequest = agentImage
+      ? { dataUrl: agentImage.dataUrl, mime: agentImage.mime, kind: "image" as const }
+      : sentPdf
+        ? { dataUrl: sentPdf.dataUrl, mime: sentPdf.mime || "application/pdf", kind: "pdf" as const, fileName: sentPdf.name }
+        : carriedVision;
     addMessage({
       role: "user",
-      content: text || (sentFile ? `קובץ: ${sentFile.name}` : "(צילום מסך)"),
+      content: text || (sentFile ? `קובץ: ${sentFile.name}` : sentPdf ? `קובץ: ${sentPdf.name}` : "(צילום מסך)"),
       image: sentImage ?? undefined,
-      fileName: sentFile?.name,
-      ...(sentImage ? { hasImage: true } : {}),
+      fileName: sentFile?.name ?? sentPdf?.name,
+      ...(sentImage || visionForRequest?.kind === "image" ? { hasImage: true } : {}),
       ...(thumbnailUrl ? { thumbnailUrl } : {}),
     });
     setInput("");
     setImage(null);
     setSpreadsheet(null);
+    setPdf(null);
     setHistoryOpen(false);
     setSelectedAssignees([]);
     // Quick replies stay visible until the server answers (and come back if the request fails),
@@ -479,11 +538,13 @@ export default function AgentChat({
           text,
           history,
           draft,
-          imageBase64: agentImage?.dataUrl ?? undefined,
-          imageMimeType: agentImage?.mime,
-          fileBase64: sentFile?.dataUrl,
-          fileName: sentFile?.name,
-          fileMimeType: sentFile?.mime,
+          imageBase64: visionForRequest?.kind === "image" ? visionForRequest.dataUrl : undefined,
+          imageMimeType: visionForRequest?.kind === "image" ? visionForRequest.mime : undefined,
+          fileBase64:
+            sentFile?.dataUrl ?? (visionForRequest?.kind === "pdf" ? visionForRequest.dataUrl : undefined),
+          fileName: sentFile?.name ?? (visionForRequest?.kind === "pdf" ? visionForRequest.fileName : undefined),
+          fileMimeType:
+            sentFile?.mime ?? (visionForRequest?.kind === "pdf" ? visionForRequest.mime : undefined),
         }),
       });
       const raw = await res.text();
@@ -503,6 +564,7 @@ export default function AgentChat({
           actions: Array.isArray(data.events) ? data.events : undefined,
         });
         setDraft(null);
+        pendingVisionRef.current = null;
         onSaved?.(Array.isArray(data.events) ? data.events : []);
         return;
       } else if (Array.isArray(data?.missing_fields)) {
@@ -576,7 +638,7 @@ export default function AgentChat({
         ) : null}
         {m.fileName && (
           <div className="mb-1 flex items-center gap-1 text-xs opacity-90">
-            <FileSpreadsheet size={14} /> {m.fileName}
+            {/\.pdf$/i.test(m.fileName) ? <FileText size={14} /> : <FileSpreadsheet size={14} />} {m.fileName}
           </div>
         )}
         {!screenshotOnly ? m.content : null}
@@ -876,12 +938,21 @@ export default function AgentChat({
                 </button>
               </div>
             )}
+            {pdf && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-indigo-100 bg-indigo-50 px-2 py-1">
+                <FileText size={16} className="text-indigo-600" />
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold text-indigo-800">{pdf.name}</span>
+                <button type="button" onClick={() => setPdf(null)} className="text-xs text-slate-500 underline">
+                  הסר קובץ
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <label className="cursor-pointer rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50">
                 <ImagePlus size={18} />
                 <input
                   type="file"
-                  accept="image/*,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                  accept="image/*,.pdf,application/pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                   className="hidden"
                   onChange={(e) => {
                     void attach(e.target.files?.[0]);
@@ -902,13 +973,13 @@ export default function AgentChat({
                     void attach(f);
                   }
                 }}
-                placeholder={quickReplies.length ? `${CHILD_BUTTONS.join(" / ")} או הקלידו תשובה...` : "הקלידו, גררו תמונה או קובץ אקסל..."}
+                placeholder={quickReplies.length ? `${CHILD_BUTTONS.join(" / ")} או הקלידו תשובה...` : "הקלידו, גררו תמונה, PDF או קובץ אקסל..."}
                 className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400"
               />
               <button
                 type="button"
                 onClick={() => void send()}
-                disabled={busy || (!input.trim() && !image && !spreadsheet)}
+                disabled={busy || (!input.trim() && !image && !spreadsheet && !pdf)}
                 className="rounded-xl bg-indigo-600 p-2 text-white transition hover:bg-indigo-700 disabled:opacity-50"
                 aria-label="שלח"
               >
