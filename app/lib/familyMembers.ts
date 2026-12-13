@@ -4,9 +4,9 @@
  * names found on `schedule` rows → original household (when enabled) → generic placeholders.
  */
 
-import { isOriginalHouseholdEnabled } from "./deployment";
+import { isFriendDeployment, isOriginalHouseholdEnabled } from "./deployment";
 
-export { isOriginalHouseholdEnabled };
+export { isFriendDeployment, isOriginalHouseholdEnabled };
 
 export type FamilyRole = "child" | "parent";
 export type FamilyRosterSource = "db" | "env" | "schedule" | "default";

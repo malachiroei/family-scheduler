@@ -114,28 +114,50 @@ const byRound = findMatchingScheduleRow(
 );
 assert.ok(byRound);
 
-const inferTeamNameFromTitles = (titles, fallback = "בני יהודה תל אביב") => {
+const inferTeamNameFromTitles = (titles, fallback = "בני יהודה תל אביב", candidates = []) => {
+  if (fallback && candidates.length) {
+    const envHit = candidates.find((team) => normalizeTeamKey(team) === normalizeTeamKey(fallback) || opponentAppearsIn(team, fallback));
+    if (envHit) return envHit;
+  }
+  const bneiInFile = candidates.find((team) => /בני יהודה/.test(team));
+  if (bneiInFile) return bneiInFile;
   if (titles.some((title) => /בני יהודה/.test(title))) return "בני יהודה תל אביב";
   return fallback;
 };
 assert.equal(inferTeamNameFromTitles(["משחק בית מול מכבי"]), "בני יהודה תל אביב");
+assert.equal(
+  inferTeamNameFromTitles([], "הפועל גבעתיים נשר", ["אליצור לוד", "הפועל גבעתיים נשר"]),
+  "הפועל גבעתיים נשר",
+);
 
-const live = await fetch(
-  "https://ibasketball.co.il/wp-json/sportspress/v2/events?order=asc&by=post_date&seasons=119888&leagues=119971&teams=991139&per_page=100",
-  {
-    headers: {
-      "user-agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-      referer: "https://ibasketball.co.il/league/2026-214/",
-    },
-  },
-);
-assert.equal(live.ok, true, `live JSON HTTP ${live.status}`);
-const events = await live.json();
-assert.ok(Array.isArray(events) && events.length >= 10, `expected 10+ association games, got ${events?.length}`);
-assert.ok(
-  events.some((event) => /בני יהודה/.test(`${event.home?.team ?? ""} ${event.away?.team ?? ""}`)),
-  "live JSON should include בני יהודה תל אביב",
-);
+const detectIbbaLeagueKind = (league, fileName) => {
+  const hay = `${league ?? ""} ${fileName ?? ""}`;
+  if (/2026[-_/]?214\b/.test(hay) || /league\/2026-214/.test(hay)) return "youth-ta";
+  if (/2026[-_/]?365\b/.test(hay) || /league\/2026-365/.test(hay)) return "kids-center";
+  if (/נערים/.test(hay) && !/ילדים/.test(hay)) return "youth-ta";
+  if (/ילדים/.test(hay) && /מרכז/.test(hay)) return "kids-center";
+  if (/ילדים/.test(hay)) return "kids-center";
+  if (/נערים/.test(hay)) return "youth-ta";
+  return null;
+};
+assert.equal(detectIbbaLeagueKind("נערים ב' תל אביב", "export.xlsx"), "youth-ta");
+assert.equal(detectIbbaLeagueKind("", "2026-214.xlsx"), "youth-ta");
+assert.equal(detectIbbaLeagueKind("ילדים ב מרכז", "games.xlsx"), "kids-center");
+assert.equal(detectIbbaLeagueKind("", "https://ibasketball.co.il/league/2026-365/export.xlsx"), "kids-center");
+
+const XLSX = await import("xlsx");
+const sheet = XLSX.utils.aoa_to_sheet([
+  ["ליגה", "תאריך", "שעה", "מחזור", "Home Team", "Away Team", "מגרש"],
+  ["נערים ב תל אביב", "16/12/2026", "20:30", "8", "בני יהודה תל אביב", "מכבי תל אביב מערב", "אולם ראשון"],
+  ["נערים ב תל אביב", "20/12/2026", "19:00", "9", "הפועל תל אביב", "בני יהודה תל אביב", "אוסישקין"],
+  ["נערים ב תל אביב", "27/12/2026", "18:15", "10", "אליצור רמלה", "מכבי ראשון לציון", "רמלה"],
+]);
+const book = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(book, sheet, "Events");
+const buffer = XLSX.write(book, { type: "buffer", bookType: "xlsx" });
+const parsedBook = XLSX.read(buffer, { type: "buffer" });
+const rows = XLSX.utils.sheet_to_json(parsedBook.Sheets.Events, { header: 1 });
+assert.equal(rows.length, 4);
+assert.ok(rows.some((row) => String(row[4] ?? "").includes("בני יהודה")));
 
 console.log("ibasketball/cross-family unit checks passed");

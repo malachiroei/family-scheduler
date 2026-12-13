@@ -1,4 +1,5 @@
 import { inflateRawSync } from "zlib";
+import * as XLSX from "xlsx";
 import { classifyFixtureLeague, compactLeagueLabel } from "./fixtureLeague";
 import { parseFlexibleDate } from "./scheduleDate";
 
@@ -132,8 +133,8 @@ const HEADER_ALIASES: Record<keyof ColMap, string[]> = {
   date: ["תאריך", "date", "game date", "match date"],
   time: ["time", "שעה", "שעת משחק", "kickoff"],
   round: ["מחזור", "round", "cycle", "gw"],
-  homeTeam: ["home team", "קבוצה ביתית", "קבוצת בית", "ביתית"],
-  awayTeam: ["away team", "קבוצה אורחת", "קבוצת חוץ", "קבוצה אורח", "אורחת"],
+  homeTeam: ["home team", "קבוצה ביתית", "קבוצת בית", "ביתית", "קבוצה בית"],
+  awayTeam: ["away team", "קבוצה אורחת", "קבוצת חוץ", "קבוצה אורח", "אורחת", "קבוצה חוץ"],
   venue: ["venue", "אולם", "מגרש", "כתובת", "מיקום", "hall", "address"],
   league: ["ליגה", "league", "division"],
   homeAway: ["בית או חוץ", "בית/חוץ", "home/away", "ha"],
@@ -393,7 +394,28 @@ const parseCsv = (text: string): unknown[][] => {
   });
 };
 
+const sheetsFromXlsxLib = (buffer: Buffer): unknown[][][] => {
+  const workbook = XLSX.read(buffer, { type: "buffer", cellDates: true, raw: true });
+  return workbook.SheetNames.map((name) => {
+    const sheet = workbook.Sheets[name];
+    if (!sheet) return [];
+    return XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: true,
+      defval: "",
+      blankrows: false,
+    });
+  }).filter((rows) => rows.length > 0);
+};
+
 const sheetsFromWorkbook = (buffer: Buffer): unknown[][][] => {
+  try {
+    const sheets = sheetsFromXlsxLib(buffer);
+    if (sheets.length) return sheets;
+  } catch {
+    // Fall through to the built-in OOXML/CSV readers.
+  }
+
   const looksZip = buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b;
   if (!looksZip) {
     const text = buffer.toString("utf8");
@@ -575,4 +597,36 @@ export const parseFixtureWorkbook = (
     team: team || teamHintFromFileName(fileName) || "",
     sourceLabel: fileName?.trim() || "קובץ אקסל",
   };
+};
+
+export const listWorkbookTeams = (buffer: Buffer): string[] => {
+  const names = new Set<string>();
+  for (const rows of sheetsFromWorkbook(buffer)) {
+    for (const raw of extractRawFixtures(rows)) {
+      if (raw.homeTeam) names.add(raw.homeTeam);
+      if (raw.awayTeam) names.add(raw.awayTeam);
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, "he"));
+};
+
+/** League names and title-row text used to detect IBBA youth vs kids files. */
+export const listWorkbookHints = (buffer: Buffer): string => {
+  const parts: string[] = [];
+  try {
+    for (const rows of sheetsFromWorkbook(buffer)) {
+      for (const raw of extractRawFixtures(rows)) {
+        if (raw.league) parts.push(raw.league);
+      }
+      for (const row of rows.slice(0, 10)) {
+        for (const cell of (row ?? []).slice(0, 16)) {
+          const text = cellText(cell);
+          if (text.length >= 3 && text.length < 80) parts.push(text);
+        }
+      }
+    }
+  } catch {
+    return parts.join(" ");
+  }
+  return parts.join(" ");
 };

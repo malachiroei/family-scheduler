@@ -1,26 +1,21 @@
 import { compactLeagueLabel } from "./fixtureLeague";
 import {
+  IBBA_BNEI_YEHUDA,
+  detectIbbaLeagueKind,
+  profileForIbbaKind,
+  type IbbaLeagueProfile,
+} from "./ibasketballLeagues";
+import {
+  listWorkbookHints,
+  listWorkbookTeams,
   parseFixtureWorkbook,
   teamsMatch,
   normalizeTeamKey,
   type FixtureGame,
 } from "./parseFixtureWorkbook";
 
-export const IBASKETBALL_LEAGUE_URL =
-  (process.env.IBASKETBALL_LEAGUE_URL ?? "").trim() || "https://ibasketball.co.il/league/2026-214/";
-export const IBASKETBALL_LEAGUE_ID = (process.env.IBASKETBALL_LEAGUE_ID ?? "").trim() || "119971";
-export const IBASKETBALL_SEASON_ID = (process.env.IBASKETBALL_SEASON_ID ?? "").trim() || "119888";
-export const IBASKETBALL_TEAM_ID = (process.env.IBASKETBALL_TEAM_ID ?? "").trim() || "991139";
-export const IBASKETBALL_TEAM_FALLBACK = "בני יהודה תל אביב";
+export const IBASKETBALL_TEAM_FALLBACK = IBBA_BNEI_YEHUDA;
 export const IBASKETBALL_UPDATE_NOTE = "(עודכן מאתר האיגוד)";
-
-const FETCH_TIMEOUT_MS = 5_500;
-const BROWSER_HEADERS = {
-  "user-agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-  referer: IBASKETBALL_LEAGUE_URL,
-  accept: "application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/html;q=0.8,*/*;q=0.5",
-};
 
 const OPPONENT_STOP = new Set([
   "תל",
@@ -37,11 +32,13 @@ const OPPONENT_STOP = new Set([
   "קבוצה",
 ]);
 
-export type IbasketballGame = FixtureGame & { source: "json" | "xlsx" };
+export type IbasketballGame = FixtureGame & { source: "xlsx" };
 
-export type IbasketballFetchResult = {
+export type IbasketballUploadResult = {
   games: IbasketballGame[];
-  sources: string[];
+  profile: IbbaLeagueProfile | null;
+  team: string;
+  teamsInFile: string[];
   warnings: string[];
 };
 
@@ -162,151 +159,60 @@ export const sameGameIdentity = (
   return false;
 };
 
-const abortableFetch = async (url: string): Promise<Response> => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: BROWSER_HEADERS,
-      cache: "no-store",
-    });
-  } finally {
-    clearTimeout(timer);
+export const inferTeamNameFromTitles = (
+  titles: string[],
+  fallback = IBASKETBALL_TEAM_FALLBACK,
+  candidates: string[] = [],
+): string => {
+  if (fallback && candidates.length) {
+    const envHit = candidates.find((team) => teamsMatch(team, fallback));
+    if (envHit) return envHit;
   }
-};
-
-type SportspressEvent = {
-  date?: string;
-  stage_id?: number | string | null;
-  home?: { team?: string | null };
-  away?: { team?: string | null };
-  league?: { name?: string | null };
-  venues?: Array<number | { name?: string }> | number[];
-};
-
-const jsonToGame = (event: SportspressEvent, team: string): IbasketballGame | null => {
-  const when = parseWpLocalDateTime(String(event.date ?? ""));
-  if (!when) return null;
-  const home = decodeHtmlEntities(String(event.home?.team ?? ""));
-  const away = decodeHtmlEntities(String(event.away?.team ?? ""));
-  if (!home || !away) return null;
-  const weAreHome = teamsMatch(home, team);
-  const weAreAway = teamsMatch(away, team);
-  if (!weAreHome && !weAreAway) return null;
-  const homeAway: "בית" | "חוץ" = weAreHome ? "בית" : "חוץ";
-  const opponent = weAreHome ? away : home;
-  const roundRaw = event.stage_id == null ? "" : String(event.stage_id).trim();
-  const round = roundRaw && roundRaw !== "0" ? roundRaw : null;
-  const league = decodeHtmlEntities(String(event.league?.name ?? "נערים ב תל אביב")) || "נערים ב תל אביב";
-  const base = { date: when.date, time: when.time, round, homeAway, opponent, venue: null as string | null, league };
-  return { ...base, title: formatIbasketballTitle(base), source: "json" };
-};
-
-const eventsUrl = (status?: "publish" | "future") => {
-  const origin = new URL(IBASKETBALL_LEAGUE_URL).origin;
-  const params = new URLSearchParams({
-    order: "asc",
-    by: "post_date",
-    seasons: IBASKETBALL_SEASON_ID,
-    leagues: IBASKETBALL_LEAGUE_ID,
-    teams: IBASKETBALL_TEAM_ID,
-    per_page: "100",
-  });
-  if (status) params.set("status", status);
-  return `${origin}/wp-json/sportspress/v2/events?${params.toString()}`;
-};
-
-const xlsxUrl = () => {
-  const url = new URL(IBASKETBALL_LEAGUE_URL);
-  url.searchParams.set("feed", "xlsx");
-  url.searchParams.set("league_id", IBASKETBALL_LEAGUE_ID);
-  return url.toString();
-};
-
-const uniqueGames = (games: IbasketballGame[]): IbasketballGame[] => {
-  const out: IbasketballGame[] = [];
-  const seen = new Set<string>();
-  for (const game of games) {
-    const key = `${game.round ?? ""}|${normalizeTeamKey(game.opponent)}|${game.date}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(game);
+  const bneiInFile = candidates.find((team) => /בני יהודה/.test(team));
+  if (bneiInFile) return bneiInFile;
+  if (titles.some((title) => /בני יהודה/.test(title))) return IBBA_BNEI_YEHUDA;
+  if (candidates.length && titles.length) {
+    let best = { name: "", n: 0 };
+    for (const team of candidates) {
+      const n = titles.filter((title) => {
+        const ident = parseGameIdentity(title);
+        if (ident.opponent && teamsMatch(ident.opponent, team)) return false;
+        return opponentAppearsIn(title, team) || teamsMatch(title, team);
+      }).length;
+      if (n > best.n) best = { name: team, n };
+    }
+    if (best.n > 0) return best.name;
   }
-  out.sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
-  return out;
-};
-
-const readJsonArray = async (res: Response): Promise<SportspressEvent[]> => {
-  if (!res.ok) return [];
-  const json = (await res.json()) as unknown;
-  return Array.isArray(json) ? (json as SportspressEvent[]) : [];
-};
-
-const fetchJsonGames = async (team: string): Promise<IbasketballGame[]> => {
-  const pages = await Promise.allSettled([
-    abortableFetch(eventsUrl()),
-    abortableFetch(eventsUrl("future")),
-    abortableFetch(eventsUrl("publish")),
-  ]);
-  const events: SportspressEvent[] = [];
-  for (const page of pages) {
-    if (page.status !== "fulfilled") continue;
-    events.push(...(await readJsonArray(page.value)));
-  }
-  return uniqueGames(events.map((event) => jsonToGame(event, team)).filter((g): g is IbasketballGame => Boolean(g)));
-};
-
-const fetchXlsxGames = async (team: string): Promise<IbasketballGame[]> => {
-  const res = await abortableFetch(xlsxUrl());
-  if (!res.ok) throw new Error(`Excel export HTTP ${res.status}`);
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-    throw new Error("Excel export was not an xlsx file");
-  }
-  const parsed = parseFixtureWorkbook(buffer, "ibasketball.xlsx", team);
-  return parsed.games.map((game) => ({ ...game, source: "xlsx" as const }));
-};
-
-const preferJsonTimes = (jsonGames: IbasketballGame[], xlsxGames: IbasketballGame[]): IbasketballGame[] => {
-  const merged = [...jsonGames];
-  for (const extra of xlsxGames) {
-    const index = merged.findIndex(
-      (game) =>
-        (game.round && extra.round && game.round === extra.round && teamsMatch(game.opponent, extra.opponent)) ||
-        (game.date === extra.date && teamsMatch(game.opponent, extra.opponent)),
-    );
-    if (index === -1) merged.push(extra);
-  }
-  return uniqueGames(merged);
-};
-
-/** JSON (`by=post_date`) in parallel with the official Excel export. */
-export const fetchIbasketballLeagueGames = async (team: string): Promise<IbasketballFetchResult> => {
-  const club = team.trim() || IBASKETBALL_TEAM_FALLBACK;
-  const warnings: string[] = [];
-  const sources: string[] = [];
-  const jsonAttempt = fetchJsonGames(club).then(
-    (games) => ({ games, error: null as string | null }),
-    (error: unknown) => ({ games: [] as IbasketballGame[], error: error instanceof Error ? error.message : String(error) }),
-  );
-  const xlsxAttempt = fetchXlsxGames(club).then(
-    (games) => ({ games, error: null as string | null }),
-    (error: unknown) => ({ games: [] as IbasketballGame[], error: error instanceof Error ? error.message : String(error) }),
-  );
-  const [jsonResult, xlsxResult] = await Promise.all([jsonAttempt, xlsxAttempt]);
-  if (jsonResult.error) warnings.push(`JSON: ${jsonResult.error}`);
-  if (xlsxResult.error) warnings.push(`Excel: ${xlsxResult.error}`);
-  if (jsonResult.games.length) sources.push("json");
-  if (xlsxResult.games.length) sources.push("xlsx");
-  const games = preferJsonTimes(jsonResult.games, xlsxResult.games);
-  if (!games.length) {
-    warnings.push("לא נמצאו משחקים של בני יהודה תל אביב באתר האיגוד");
-  }
-  return { games, sources, warnings };
-};
-
-export const inferTeamNameFromTitles = (titles: string[], fallback = IBASKETBALL_TEAM_FALLBACK): string => {
-  if (titles.some((title) => /בני יהודה/.test(title))) return "בני יהודה תל אביב";
   return fallback;
+};
+
+/** Parse an uploaded IBBA Excel without any server-side fetch of ibasketball.co.il. */
+export const parseUploadedIbasketballFile = (
+  buffer: Buffer,
+  fileName: string,
+  teamHint?: string | null,
+): IbasketballUploadResult => {
+  const warnings: string[] = [];
+  const teamsInFile = listWorkbookTeams(buffer);
+  const preview = parseFixtureWorkbook(buffer, fileName, teamHint || undefined);
+  let kind = detectIbbaLeagueKind(`${preview.league ?? ""} ${listWorkbookHints(buffer)}`, fileName);
+  if (!kind && teamsInFile.some((name) => /בני יהודה/.test(name))) kind = "youth-ta";
+  const profile = profileForIbbaKind(kind);
+  const team =
+    (teamHint ?? "").trim() ||
+    (profile?.kind === "youth-ta"
+      ? teamsInFile.find((name) => /בני יהודה/.test(name)) || IBBA_BNEI_YEHUDA
+      : preview.team) ||
+    IBBA_BNEI_YEHUDA;
+  const parsed = parseFixtureWorkbook(buffer, fileName, team);
+  const games: IbasketballGame[] = parsed.games.map((game) => ({ ...game, source: "xlsx" as const }));
+  if (!kind) warnings.push("לא זוהתה ליגה אוטומטית — סוננו לפי הקבוצה שזוהתה בקובץ");
+  if (!games.length) {
+    warnings.push(
+      teamsInFile.length
+        ? `לא נמצאו משחקים של ${team}. קבוצות בקובץ: ${teamsInFile.slice(0, 12).join(", ")}`
+        : "לא נמצאו משחקים בקובץ האקסל",
+    );
+  }
+  return { games, profile, team, teamsInFile, warnings };
 };

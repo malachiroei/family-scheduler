@@ -19,6 +19,12 @@ import { isDuplicateScheduleEvent } from "@/app/lib/scheduleDedup";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 import { sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { sendPushToAll } from "@/app/lib/push";
+import { isFriendDeployment } from "@/app/lib/deployment";
+import { IBBA_BNEI_YEHUDA } from "@/app/lib/ibasketballLeagues";
+import {
+  inferTeamNameFromTitles,
+  parseUploadedIbasketballFile,
+} from "@/app/lib/ibasketballSync";
 import {
   fixtureSenderKey,
   isSpreadsheetUpload,
@@ -789,8 +795,33 @@ export async function POST(request: NextRequest) {
     let draft: Draft;
     if (spreadsheetUploaded) {
       let parsed;
+      let ibbaKind: "youth-ta" | "kids-center" | null = null;
       try {
-        parsed = parseFixtureWorkbook(Buffer.from(fileBase64, "base64"), fileName);
+        const buffer = Buffer.from(fileBase64, "base64");
+        let uploaded = parseUploadedIbasketballFile(buffer, fileName);
+        ibbaKind = uploaded.profile?.kind ?? null;
+        if (ibbaKind === "kids-center" && isFriendDeployment()) {
+          const alonRows = await sql`
+            SELECT title FROM schedule
+            WHERE metadata->>'child' ILIKE ${"%אלון%"}
+               OR metadata->>'child' ILIKE ${"%alon%"}
+            LIMIT 80
+          `.catch(() => ({ rows: [] as Array<{ title?: unknown }> }));
+          const team = inferTeamNameFromTitles(
+            alonRows.rows.map((row) => String(row.title ?? "")),
+            process.env.IBASKETBALL_ALON_TEAM?.trim() || IBBA_BNEI_YEHUDA,
+            uploaded.teamsInFile,
+          );
+          uploaded = parseUploadedIbasketballFile(buffer, fileName, team);
+        }
+        parsed = {
+          games: uploaded.games,
+          league: uploaded.profile?.title ?? uploaded.games[0]?.league ?? null,
+          team: uploaded.team,
+        };
+        if (!ibbaKind) {
+          parsed = parseFixtureWorkbook(buffer, fileName);
+        }
       } catch (e) {
         console.error("[agent] spreadsheet parse failed", e);
         return NextResponse.json(
@@ -808,16 +839,24 @@ export async function POST(request: NextRequest) {
           quick_replies: [],
         });
       }
+      const ibbaChild =
+        ibbaKind === "youth-ta"
+          ? isFriendDeployment()
+            ? roster.resolveMemberKey("אריאל") || "אריאל"
+            : roster.resolveMemberKey("ravid") || "ravid"
+          : ibbaKind === "kids-center" && isFriendDeployment()
+            ? roster.resolveMemberKey("אלון") || "אלון"
+            : null;
       draft = {
         events: parsed.games.map((g) => ({
           date: g.date,
           time: g.time,
           title: g.title,
-          type: "sport" as EventType,
+          type: (ibbaKind ? "game" : "sport") as EventType,
           keyword: normalizeLeagueKey(g.league) || normalizeLeagueKey(parsed.league) || parsed.team,
           league: g.league,
         })),
-        child_name: null,
+        child_name: ibbaChild,
         sender_or_group: fixtureSenderKey(parsed.team, parsed.league),
         needs_confirm: true,
         import_kind: "fixtures",

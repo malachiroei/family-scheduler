@@ -1,8 +1,6 @@
-import { NextResponse } from "next/server";
-import {
-  getCrossFamilyMapping,
-  isCrossFamilyChipEnabled,
-} from "@/app/lib/crossFamily";
+import { NextRequest, NextResponse } from "next/server";
+import { getCrossFamilyMapping } from "@/app/lib/crossFamily";
+import { isFriendDeployment } from "@/app/lib/deployment";
 import {
   getLinkedPostgres,
   insertScheduleRows,
@@ -13,15 +11,16 @@ import {
   updateScheduleRows,
   withDbRetry,
 } from "@/app/lib/db";
+import { IBBA_BNEI_YEHUDA, type IbbaLeagueKind } from "@/app/lib/ibasketballLeagues";
 import {
-  fetchIbasketballLeagueGames,
   findMatchingScheduleRow,
-  IBASKETBALL_TEAM_FALLBACK,
   IBASKETBALL_UPDATE_NOTE,
   inferTeamNameFromTitles,
+  parseUploadedIbasketballFile,
   type IbasketballGame,
 } from "@/app/lib/ibasketballSync";
 import { mergeEventNotes, normalizeGridTime } from "@/app/lib/monthlyCalendar";
+import { isSpreadsheetUpload } from "@/app/lib/parseFixtureWorkbook";
 import { weekdayIndexUtc } from "@/app/lib/scheduleDate";
 import { assigneeEquals } from "@/app/lib/scheduleDedup";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
@@ -36,6 +35,13 @@ type ScheduleRow = {
   date: string;
   start_time?: string | null;
   metadata: Record<string, unknown> | null;
+};
+
+type Target = {
+  child: string;
+  aliases: string[];
+  useLinked: boolean;
+  label: string;
 };
 
 const metaObject = (value: unknown): Record<string, unknown> =>
@@ -62,6 +68,7 @@ const loadGameRows = async (
         OR title ILIKE ${"%משחק%"}
         OR title ILIKE ${"%מחזור%"}
         OR title ILIKE ${"%נערים%"}
+        OR title ILIKE ${"%ילדים%"}
         OR title ILIKE ${"%בני יהודה%"}
         OR title ILIKE ${"%מול%"}
       )
@@ -74,6 +81,7 @@ const loadGameRows = async (
         OR title ILIKE ${"%משחק%"}
         OR title ILIKE ${"%מחזור%"}
         OR title ILIKE ${"%נערים%"}
+        OR title ILIKE ${"%ילדים%"}
         OR title ILIKE ${"%בני יהודה%"}
         OR title ILIKE ${"%מול%"}
       )
@@ -87,9 +95,7 @@ const loadGameRows = async (
   );
   return result.rows.filter((row) => {
     const meta = metaObject(row.metadata);
-    return names.some((name) =>
-      assigneeEquals(String(meta.child ?? meta.child_id ?? ""), name),
-    );
+    return names.some((name) => assigneeEquals(String(meta.child ?? meta.child_id ?? ""), name));
   });
 };
 
@@ -163,85 +169,163 @@ const planWorkspaceChanges = (
   return { toInsert, toUpdate, matched };
 };
 
-export async function POST() {
-  if (!isCrossFamilyChipEnabled()) {
+const applyPlan = async (
+  plan: ReturnType<typeof planWorkspaceChanges>,
+  linked: boolean,
+) => {
+  const client = linked ? getLinkedPostgres() : null;
+  if (linked && !client) throw new Error("Missing LINKED_FAMILY_DATABASE_URL");
+  const writes: Array<Promise<unknown>> = [];
+  if (plan.toInsert.length) writes.push(insertScheduleRows(plan.toInsert, client));
+  if (plan.toUpdate.length) writes.push(updateScheduleRows(plan.toUpdate, client));
+  if (writes.length) await Promise.all(writes);
+};
+
+const readUploadBuffer = async (request: NextRequest): Promise<{ buffer: Buffer; fileName: string } | null> => {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (contentType.includes("multipart/form-data")) {
+    const form = await request.formData();
+    const file = form.get("file");
+    if (file instanceof File && file.size > 0) {
+      return { buffer: Buffer.from(await file.arrayBuffer()), fileName: file.name || "ibasketball.xlsx" };
+    }
+    return null;
+  }
+  try {
+    const json = (await request.json()) as { fileBase64?: string; fileName?: string };
+    if (json.fileBase64) {
+      return { buffer: Buffer.from(json.fileBase64, "base64"), fileName: json.fileName || "ibasketball.xlsx" };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const targetsForKind = (kind: IbbaLeagueKind | null): Target[] => {
+  const mapping = getCrossFamilyMapping();
+  const friend = isFriendDeployment();
+  if (kind === "kids-center") {
+    if (!friend) return [];
+    return [{ child: "אלון", aliases: ["אלון", "alon"], useLinked: false, label: "אלון" }];
+  }
+  if (friend) {
+    return [{ child: mapping.remoteChildName || "אריאל", aliases: ["אריאל", "ariel"], useLinked: false, label: "אריאל" }];
+  }
+  const local: Target = {
+    child: mapping.localChildKey || "ravid",
+    aliases: [mapping.localChildKey, mapping.localChildName, "ravid", "רביד"],
+    useLinked: false,
+    label: mapping.localChildName || "רביד",
+  };
+  const linked: Target = {
+    child: mapping.remoteChildName || "אריאל",
+    aliases: [mapping.remoteChildName, "אריאל", "ariel"],
+    useLinked: true,
+    label: mapping.remoteChildName || "אריאל",
+  };
+  return isLinkedFamilyConfigured() ? [local, linked] : [local];
+};
+
+export async function POST(request: NextRequest) {
+  const upload = await readUploadBuffer(request);
+  if (!upload || !isSpreadsheetUpload(upload.fileName)) {
     return NextResponse.json(
-      { success: false, error: "סנכרון האיגוד זמין בלוח המשפחה הראשי בלבד." },
-      { status: 403 },
+      {
+        success: false,
+        error: "העלו קובץ אקסל שהורדתם מאתר האיגוד (כפתור «יצוא לאקסל» בעמוד הליגה). אין שליפה אוטומטית מהשרת.",
+      },
+      { status: 400 },
     );
   }
 
-  const mapping = getCrossFamilyMapping();
-  const localChild = mapping.localChildKey || "ravid";
-  const remoteChild = mapping.remoteChildName || "אריאל";
-
   try {
-    const linkedReady = isLinkedFamilyConfigured();
-    const [fetched, localRows, linkedRows] = await Promise.all([
-      fetchIbasketballLeagueGames(IBASKETBALL_TEAM_FALLBACK),
-      loadGameRows(sql, [localChild, mapping.localChildName]),
-      linkedReady
-        ? loadGameRows(linkedSql, remoteChild).catch(() => [] as ScheduleRow[])
-        : Promise.resolve([] as ScheduleRow[]),
-    ]);
-
-    const team = inferTeamNameFromTitles(
-      [...localRows, ...linkedRows].map((row) => String(row.title ?? "")),
-      IBASKETBALL_TEAM_FALLBACK,
-    );
-    const games = fetched.games;
-
-    if (!games.length) {
-      const detail = fetched.warnings.length ? ` (${fetched.warnings.join("; ")})` : "";
+    let parsed = parseUploadedIbasketballFile(upload.buffer, upload.fileName);
+    const kind = parsed.profile?.kind ?? null;
+    if (!kind) {
       return NextResponse.json(
         {
           success: false,
-          error: `לא נמצאו משחקים של ${team} באתר האיגוד (ליגה 2026-214).${detail}`,
-          fetched: 0,
-          added: 0,
-          updated: 0,
+          error:
+            "לא זוהתה ליגת האיגוד בקובץ. הורידו אקסל מעמוד נערים ב' ת״א (2026-214) או ילדים ב' מרכז (2026-365).",
+          warnings: parsed.warnings,
         },
-        { status: 502 },
+        { status: 422 },
+      );
+    }
+    const targets = targetsForKind(kind);
+    if (!targets.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            kind === "kids-center"
+              ? "קובץ ילדים ב' מיועד ללוח החברים (אלון)."
+              : "סנכרון האיגוד זמין בלוח המשפחה הראשי או בלוח החברים.",
+        },
+        { status: 403 },
       );
     }
 
-    const localPlan = planWorkspaceChanges(games, localRows, localChild, "ibasketball");
-    const linkedPlan = linkedReady
-      ? planWorkspaceChanges(games, linkedRows, remoteChild, "ibasketball")
-      : { toInsert: [], toUpdate: [], matched: 0 };
+    if (kind === "kids-center") {
+      const alonRows = await loadGameRows(sql, ["אלון", "alon"]);
+      const team = inferTeamNameFromTitles(
+        alonRows.map((row) => String(row.title ?? "")),
+        process.env.IBASKETBALL_ALON_TEAM?.trim() || IBBA_BNEI_YEHUDA,
+        parsed.teamsInFile,
+      );
+      parsed = parseUploadedIbasketballFile(upload.buffer, upload.fileName, team);
+    } else if (kind === "youth-ta") {
+      parsed = parseUploadedIbasketballFile(upload.buffer, upload.fileName, IBBA_BNEI_YEHUDA);
+    }
 
-    const writes: Array<Promise<unknown>> = [];
-    if (localPlan.toInsert.length) writes.push(insertScheduleRows(localPlan.toInsert));
-    if (localPlan.toUpdate.length) writes.push(updateScheduleRows(localPlan.toUpdate));
-    const linkedClient = getLinkedPostgres();
-    if (linkedClient && linkedPlan.toInsert.length) writes.push(insertScheduleRows(linkedPlan.toInsert, linkedClient));
-    if (linkedClient && linkedPlan.toUpdate.length) writes.push(updateScheduleRows(linkedPlan.toUpdate, linkedClient));
-    await Promise.all(writes);
+    if (!parsed.games.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: parsed.warnings.join(" ") || `לא נמצאו משחקים של ${parsed.team} בקובץ.`,
+          fetched: 0,
+          team: parsed.team,
+          league: parsed.profile?.title ?? null,
+        },
+        { status: 422 },
+      );
+    }
 
-    const added = localPlan.toInsert.length;
-    const updated = localPlan.toUpdate.length;
-    const linkedAdded = linkedPlan.toInsert.length;
-    const linkedUpdated = linkedPlan.toUpdate.length;
-    const parts = [
-      `נמצאו ${games.length} משחקים באיגוד`,
-      `נוספו ${added}`,
-      `עודכנו ${updated}`,
-    ];
-    if (linkedReady) parts.push(`אצל אריאל: נוספו ${linkedAdded}, עודכנו ${linkedUpdated}`);
-    else parts.push("לו״ז החברים לא הוגדר (LINKED_FAMILY_DATABASE_URL)");
+    const player = targets.map((target) => target.label).join(" + ");
+    const league = parsed.profile?.title ?? parsed.games[0]?.league ?? "ליגת האיגוד";
+    const perTarget: string[] = [];
+    let added = 0;
+    let updated = 0;
+    let matched = 0;
+
+    for (const target of targets) {
+      const existing = target.useLinked
+        ? await loadGameRows(linkedSql, target.aliases).catch(() => [] as ScheduleRow[])
+        : await loadGameRows(sql, target.aliases);
+      const plan = planWorkspaceChanges(parsed.games, existing, target.child, "ibasketball");
+      await applyPlan(plan, target.useLinked);
+      added += plan.toInsert.length;
+      updated += plan.toUpdate.length;
+      matched += plan.matched;
+      perTarget.push(`${target.label}: נוספו ${plan.toInsert.length}, עודכנו ${plan.toUpdate.length}`);
+    }
+
+    const message = `${player} · ${league} · ${parsed.team} — נמצאו ${parsed.games.length} משחקים בקובץ — הותאמו ${matched} קיימים — נוספו ${added} — עודכנו ${updated}${
+      perTarget.length > 1 ? ` (${perTarget.join("; ")})` : ""
+    }.`;
 
     return NextResponse.json({
       success: true,
-      team,
-      fetched: games.length,
-      sources: fetched.sources,
-      warnings: fetched.warnings,
-      matched: localPlan.matched,
+      team: parsed.team,
+      league: parsed.profile?.title ?? null,
+      player,
+      fetched: parsed.games.length,
+      matched,
       added,
       updated,
-      linkedAdded,
-      linkedUpdated,
-      message: `${parts.join(" — ")}.`,
+      warnings: parsed.warnings,
+      message,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

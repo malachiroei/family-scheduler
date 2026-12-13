@@ -11,6 +11,7 @@ const iconSources = [
 ];
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["xlsx"],
   async headers() {
     return iconSources.map((source) => ({
       source,

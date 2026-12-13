@@ -1,7 +1,7 @@
 "use client";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
-import { Dog, Dumbbell, Music, GraduationCap, Trophy, Printer, MessageCircle, ChevronRight, ChevronLeft, X, Plus, CalendarDays, Settings, RefreshCw, Video, ClipboardList, Trash2, Share2, Pencil } from 'lucide-react';
+import { Dog, Dumbbell, Music, GraduationCap, Trophy, Printer, MessageCircle, ChevronRight, ChevronLeft, X, Plus, CalendarDays, Settings, RefreshCw, Video, ClipboardList, Trash2, Share2, Pencil, Upload, ExternalLink } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import AgentChat from '@/app/components/AgentChat';
 import NotificationLevelPicker from '@/app/components/NotificationLevelPicker';
@@ -19,6 +19,7 @@ import {
   weekStartDateForRange,
 } from '@/app/lib/weeklyScheduleParse';
 import { fixtureLeagueBadge } from '@/app/lib/fixtureLeague';
+import { IBBA_KIDS_CENTER_URL, IBBA_YOUTH_TA_URL } from '@/app/lib/ibasketballLeagues';
 import {
   normalizeNotificationCategory,
   type NotificationCategory,
@@ -32,6 +33,7 @@ import {
   fallbackRoster,
   hydrateStoredMembers,
   isOriginalHouseholdEnabled,
+  isFriendDeployment,
   isPlaceholderMemberName,
   looksLikeMemberId,
   specForName,
@@ -2074,6 +2076,7 @@ export default function FamilyScheduler() {
   const [pushTestStatus, setPushTestStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [ibasketballSyncBusy, setIbasketballSyncBusy] = useState(false);
   const [ibasketballSyncStatus, setIbasketballSyncStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const ibasketballFileRef = useRef<HTMLInputElement | null>(null);
   const [exportImageBusy, setExportImageBusy] = useState(false);
   const [presenceBusy, setPresenceBusy] = useState(false);
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
@@ -3700,16 +3703,19 @@ export default function FamilyScheduler() {
     }
   };
 
-  const syncIbasketballGames = async () => {
+  const syncIbasketballGames = async (file: File) => {
     if (ibasketballSyncBusy) return;
     setIbasketballSyncBusy(true);
     setIbasketballSyncStatus(null);
     try {
-      const response = await fetch(toApiUrl('/api/sync-ibasketball'), { method: 'POST' });
+      const body = new FormData();
+      body.append('file', file);
+      const response = await fetch(toApiUrl('/api/sync-ibasketball'), { method: 'POST', body });
       const payload = (await response.json().catch(() => ({}))) as {
         success?: boolean;
         added?: number;
         updated?: number;
+        fetched?: number;
         message?: string;
         error?: string;
       };
@@ -3718,7 +3724,7 @@ export default function FamilyScheduler() {
       }
       const text =
         payload.message ||
-        `נוספו ${payload.added ?? 0} משחקים, עודכנו ${payload.updated ?? 0}.`;
+        `נמצאו ${payload.fetched ?? 0} משחקים בקובץ — נוספו ${payload.added ?? 0}, עודכנו ${payload.updated ?? 0}.`;
       setIbasketballSyncStatus({ kind: 'success', text });
       setSuccessMessage(text);
       await refetchEventsFromDatabase(weekStart);
@@ -3727,6 +3733,7 @@ export default function FamilyScheduler() {
       setIbasketballSyncStatus({ kind: 'error', text });
     } finally {
       setIbasketballSyncBusy(false);
+      if (ibasketballFileRef.current) ibasketballFileRef.current.value = '';
     }
   };
 
@@ -6115,16 +6122,63 @@ export default function FamilyScheduler() {
               עריכת בני המשפחה
             </button>
 
-            {isOriginalHouseholdEnabled() && (
-              <div className="space-y-1.5">
+            <div className="space-y-1.5 border border-orange-200 rounded-xl p-2.5 bg-orange-50/60">
+                <div className="text-xs font-bold text-orange-900">סנכרון משחקים מאיגוד הכדורסל</div>
+                <p className="text-[11px] text-orange-800">
+                  האתר חוסם הורדה מהשרת. פתחו את עמוד הליגה, לחצו «יצוא לאקסל», ואז העלו את הקובץ כאן.
+                </p>
+                {!isFriendDeployment() && (
+                  <a
+                    href={IBBA_YOUTH_TA_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full flex items-center justify-center gap-2 bg-white text-orange-900 border border-orange-200 font-bold px-4 py-2 rounded-lg hover:bg-orange-100 transition"
+                  >
+                    <ExternalLink size={16} /> פתח עמוד ליגה להורדת אקסל (נערים ב&apos; — רביד ואריאל)
+                  </a>
+                )}
+                {isFriendDeployment() && (
+                  <>
+                    <a
+                      href={IBBA_YOUTH_TA_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full flex items-center justify-center gap-2 bg-white text-orange-900 border border-orange-200 font-bold px-4 py-2 rounded-lg hover:bg-orange-100 transition"
+                    >
+                      <ExternalLink size={16} /> עמוד ליגה — אריאל (נערים ב&apos; ת״א)
+                    </a>
+                    <a
+                      href={IBBA_KIDS_CENTER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full flex items-center justify-center gap-2 bg-white text-orange-900 border border-orange-200 font-bold px-4 py-2 rounded-lg hover:bg-orange-100 transition"
+                    >
+                      <ExternalLink size={16} /> עמוד ליגה — אלון (ילדים ב&apos; מרכז)
+                    </a>
+                  </>
+                )}
+                <input
+                  ref={ibasketballFileRef}
+                  type="file"
+                  accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void syncIbasketballGames(file);
+                  }}
+                />
                 <button
                   type="button"
-                  onClick={() => { void syncIbasketballGames(); }}
+                  onClick={() => ibasketballFileRef.current?.click()}
                   disabled={ibasketballSyncBusy}
-                  className="w-full flex items-center justify-center gap-2 bg-orange-50 text-orange-800 border border-orange-200 font-bold px-4 py-2 rounded-lg hover:bg-orange-100 transition disabled:opacity-60"
+                  className="w-full flex items-center justify-center gap-2 bg-orange-600 text-white font-bold px-4 py-2 rounded-lg hover:bg-orange-700 transition disabled:opacity-60"
                 >
-                  <RefreshCw size={18} className={ibasketballSyncBusy ? 'animate-spin' : ''} />
-                  {ibasketballSyncBusy ? 'מסנכרן משחקים...' : 'סנכרן משחקים מהאיגוד'}
+                  {ibasketballSyncBusy ? <RefreshCw size={18} className="animate-spin" /> : <Upload size={18} />}
+                  {ibasketballSyncBusy
+                    ? 'מסנכרן משחקים...'
+                    : isFriendDeployment()
+                      ? 'העלה קובץ אקסל מהאיגוד (אריאל / אלון)'
+                      : 'העלה קובץ אקסל מהאיגוד'}
                 </button>
                 {ibasketballSyncStatus && (
                   <div
@@ -6139,7 +6193,6 @@ export default function FamilyScheduler() {
                   </div>
                 )}
               </div>
-            )}
 
             <button
               type="button"
