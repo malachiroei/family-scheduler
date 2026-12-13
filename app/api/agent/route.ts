@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { insertScheduleRows, sql, withDbRetry, WRITE_TIMEOUT_MS } from "@/app/lib/db";
+import { insertScheduleRows, newScheduleEventId, sql, withDbRetry, WRITE_TIMEOUT_MS } from "@/app/lib/db";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 import { sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { sendPushToAll } from "@/app/lib/push";
@@ -1106,7 +1106,7 @@ export async function POST(request: NextRequest) {
         });
         if (alreadyHaveGame) continue;
       }
-      const id = crypto.randomUUID();
+      const id = newScheduleEventId();
       rowsToInsert.push({ id, title: candidate.title, date: candidate.date, metadata: candidate.metadata });
       saved.push({ id, title: candidate.title, date: candidate.date, time: candidate.time, child: candidate.child, type: candidate.type });
     }

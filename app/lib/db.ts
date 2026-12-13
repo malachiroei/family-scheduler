@@ -192,10 +192,30 @@ export function resetPostgresClient() {
 /** Agent / schedule bulk writes: long enough for 15–30 rows, under a 30s function budget. */
 export const WRITE_TIMEOUT_MS = 25_000;
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const newScheduleEventId = (): string => {
+  const id = crypto.randomUUID();
+  if (!UUID_RE.test(id)) {
+    throw new Error("Failed to generate a UUID event id");
+  }
+  return id;
+};
+
+const assertUuidIds = (ids: string[]) => {
+  const bad = ids.find((id) => !UUID_RE.test(id));
+  if (bad) {
+    throw new Error(`schedule id is not a UUID: ${bad}`);
+  }
+};
+
 export async function insertScheduleRows(
   rows: Array<{ id: string; title: string; date: string; metadata: unknown }>,
 ): Promise<number> {
   if (!rows.length) return 0;
+  const ids = rows.map((row) => row.id);
+  assertUuidIds(ids);
   const client = getPostgres();
   if (!client) {
     throw new Error("Missing database configuration");
@@ -204,17 +224,18 @@ export async function insertScheduleRows(
     try {
       const count = await client.begin(async (tx) => {
         await tx`SELECT set_config('statement_timeout', '25000', true)`;
-        const ids = rows.map((row) => row.id);
         const titles = rows.map((row) => row.title);
         const dates = rows.map((row) => row.date);
         const metas = rows.map((row) => JSON.stringify(row.metadata ?? {}));
+        // Production `schedule.id` is uuid; `date` is date; `metadata` is jsonb.
+        // Cast each unnest array (and the selected expression) so text parameters match the columns.
         const result = await tx`
           INSERT INTO schedule (id, title, "date", metadata)
-          SELECT x.id, x.title, x.date::date, x.metadata::jsonb
+          SELECT x.id::uuid, x.title, x.date::date, x.metadata::jsonb
           FROM unnest(
-            ${ids}::text[],
+            ${ids}::uuid[],
             ${titles}::text[],
-            ${dates}::text[],
+            ${dates}::date[],
             ${metas}::text[]
           ) AS x(id, title, date, metadata)
         `;
