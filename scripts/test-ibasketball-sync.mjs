@@ -78,7 +78,38 @@ assert.equal(id.opponent, "מכבי תל אביב מערב");
 assert.equal(parseGameIdentity("משחק בית — נערים ב'").homeAway, "בית");
 assert.equal(parseGameIdentity("משחק חוץ אליצור רמלה").homeAway, "חוץ");
 
-const scheduleDateKey = (value) => String(value ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
+const israelCalendarDate = (value) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jerusalem",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(value);
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  const day = parts.find((part) => part.type === "day")?.value;
+  return year && month && day ? `${year}-${month}-${day}` : "";
+};
+const scheduleDateKey = (value) => {
+  if (value == null || value === "") return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return israelCalendarDate(value);
+  const raw = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  if (/\d{2}:\d{2}|Z$|[+-]\d{2}(?::\d{2})?$/i.test(raw)) {
+    const padded = raw.replace(/([+-]\d{2})$/, "$1:00");
+    for (const candidate of [raw, padded, padded.replace(" ", "T")]) {
+      const parsed = Date.parse(candidate);
+      if (Number.isFinite(parsed)) return israelCalendarDate(new Date(parsed));
+    }
+  }
+  const iso = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  return iso?.[1] ?? "";
+};
+assert.equal(scheduleDateKey("2026-12-16"), "2026-12-16");
+assert.equal(scheduleDateKey("2026-12-16T00:00:00+02:00"), "2026-12-16");
+assert.equal(scheduleDateKey("2026-12-15T22:00:00.000Z"), "2026-12-16");
+assert.equal(scheduleDateKey("2026-12-15 22:00:00+00"), "2026-12-16");
+assert.equal(scheduleDateKey(new Date("2026-12-15T22:00:00.000Z")), "2026-12-16");
 const isFixtureGameRow = (row) => {
   const hay = `${row.title ?? ""} ${row.notes ?? ""}`;
   const type = String(row.type ?? "").toLowerCase();

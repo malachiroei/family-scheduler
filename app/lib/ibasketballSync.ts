@@ -57,8 +57,42 @@ const CHILD_ALIAS_GROUPS = [
   ["רביד", "ravid"],
 ] as const;
 
-export const scheduleDateKey = (value: unknown): string =>
-  String(value ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
+const ISRAEL_TZ = "Asia/Jerusalem";
+
+const israelCalendarDate = (value: Date): string => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: ISRAEL_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(value);
+  const year = parts.find((part) => part.type === "year")?.value;
+  const month = parts.find((part) => part.type === "month")?.value;
+  const day = parts.find((part) => part.type === "day")?.value;
+  return year && month && day ? `${year}-${month}-${day}` : "";
+};
+
+/**
+ * Calendar date in Israel. Do not slice the first YYYY-MM-DD of a UTC ISO string:
+ * `2026-12-16T00:00:00+02:00` is `2026-12-15T22:00:00Z`, which would become the 15th.
+ */
+export const scheduleDateKey = (value: unknown): string => {
+  if (value == null || value === "") return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return israelCalendarDate(value);
+  }
+  const raw = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  if (/\d{2}:\d{2}|Z$|[+-]\d{2}(?::\d{2})?$/i.test(raw)) {
+    const padded = raw.replace(/([+-]\d{2})$/, "$1:00");
+    for (const candidate of [raw, padded, padded.replace(" ", "T")]) {
+      const parsed = Date.parse(candidate);
+      if (Number.isFinite(parsed)) return israelCalendarDate(new Date(parsed));
+    }
+  }
+  const iso = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  return iso?.[1] ?? "";
+};
 
 export const expandChildAliases = (values: Array<string | null | undefined>): string[] => {
   const out = new Set<string>();
@@ -83,14 +117,18 @@ export const collectRowAssigneeValues = (row: {
 }): string[] => {
   const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
   const category = typeof meta.category === "string" ? meta.category : "";
-  const categoryLooksLikeName =
-    /[\u0590-\u05FF]/.test(category) || /^(ariel|aryal|alon|alvn|ravid|אריאל|אלון|רביד)$/i.test(category.trim());
+  const looksLikeName = (value: string) =>
+    /[\u0590-\u05FF]/.test(value) || /^(ariel|aryal|alon|alvn|ravid|אריאל|אלון|רביד)$/i.test(value.trim());
+  const categoryLooksLikeName = looksLikeName(category);
   return [
     row.child_id,
     meta.child,
     meta.child_id,
     meta.child_name,
     meta.childName,
+    meta.assignee,
+    meta.memberKey,
+    meta.member_id,
     categoryLooksLikeName ? category : "",
   ]
     .map((value) => String(value ?? "").trim())

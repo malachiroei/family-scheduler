@@ -67,7 +67,7 @@ const loadGameRows = async (
   const whereGames = (includeStart: boolean, includeChildId: boolean) => {
     if (includeStart && includeChildId) {
       return run<ScheduleRow>`
-        SELECT id::text AS id, title, "date"::date::text AS date, metadata, start_time, child_id
+        SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time, child_id
         FROM schedule
         WHERE (
           metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -83,7 +83,7 @@ const loadGameRows = async (
     }
     if (includeStart) {
       return run<ScheduleRow>`
-        SELECT id::text AS id, title, "date"::date::text AS date, metadata, start_time
+        SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata, start_time
         FROM schedule
         WHERE (
           metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -98,7 +98,7 @@ const loadGameRows = async (
       `;
     }
     return run<ScheduleRow>`
-      SELECT id::text AS id, title, "date"::date::text AS date, metadata
+      SELECT id::text AS id, title, to_char(("date"::timestamptz AT TIME ZONE 'Asia/Jerusalem'), 'YYYY-MM-DD') AS date, metadata
       FROM schedule
       WHERE (
         metadata->>'type' IN ('game', 'sport', 'event', 'other')
@@ -126,12 +126,24 @@ const loadGameRows = async (
       throw error;
     }),
   );
-  return result.rows.filter((row) =>
-    rowMatchesAssignees(
-      { child_id: row.child_id, metadata: metaObject(row.metadata) },
-      names,
-    ),
-  );
+  return result.rows
+    .filter((row) =>
+      rowMatchesAssignees(
+        { child_id: row.child_id, metadata: metaObject(row.metadata) },
+        names,
+      ),
+    )
+    .map((row) => {
+      const meta = metaObject(row.metadata);
+      return {
+        ...row,
+        date:
+          scheduleDateKey(row.date) ||
+          scheduleDateKey(meta.eventDate) ||
+          scheduleDateKey(meta.event_date) ||
+          row.date,
+      };
+    });
 };
 
 const rowForGame = (game: IbasketballGame, child: string, source: string) => ({
@@ -180,7 +192,7 @@ const planWorkspaceChanges = (
           : null;
     return {
       ...row,
-      date: scheduleDateKey(row.date) || row.date,
+      date: scheduleDateKey(row.date) || scheduleDateKey(meta.eventDate) || scheduleDateKey(meta.event_date) || row.date,
       notes: typeof meta.notes === "string" ? meta.notes : null,
       type,
     };
