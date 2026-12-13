@@ -15,11 +15,10 @@ import {
 } from "@/app/lib/db";
 import {
   fetchIbasketballLeagueGames,
+  findMatchingScheduleRow,
   IBASKETBALL_TEAM_FALLBACK,
   IBASKETBALL_UPDATE_NOTE,
   inferTeamNameFromTitles,
-  parseGameIdentity,
-  sameGameIdentity,
   type IbasketballGame,
 } from "@/app/lib/ibasketballSync";
 import { mergeEventNotes, normalizeGridTime } from "@/app/lib/monthlyCalendar";
@@ -35,32 +34,63 @@ type ScheduleRow = {
   id: string;
   title: string;
   date: string;
+  start_time?: string | null;
   metadata: Record<string, unknown> | null;
 };
 
 const metaObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 
+const rowTime = (row: ScheduleRow): string => {
+  const meta = metaObject(row.metadata);
+  return (
+    normalizeGridTime(String(meta.time ?? meta.startTime ?? row.start_time ?? "")) ??
+    String(meta.time ?? row.start_time ?? "")
+  );
+};
+
 const loadGameRows = async (
   run: typeof sql,
   assignees: string | string[],
 ): Promise<ScheduleRow[]> => {
   const names = (Array.isArray(assignees) ? assignees : [assignees]).filter(Boolean);
-  const result = await withDbRetry(
-    () => run<ScheduleRow>`
-      SELECT id::text AS id, title, "date"::text AS date, metadata
+  const query = () => run<ScheduleRow>`
+      SELECT id::text AS id, title, "date"::text AS date, metadata, start_time
       FROM schedule
       WHERE (
-        metadata->>'type' IN ('game', 'sport')
+        metadata->>'type' IN ('game', 'sport', 'event', 'other')
         OR title ILIKE ${"%משחק%"}
         OR title ILIKE ${"%מחזור%"}
         OR title ILIKE ${"%נערים%"}
+        OR title ILIKE ${"%בני יהודה%"}
+        OR title ILIKE ${"%מול%"}
       )
-    `,
+    `;
+  const queryWithoutStart = () => run<ScheduleRow>`
+      SELECT id::text AS id, title, "date"::text AS date, metadata
+      FROM schedule
+      WHERE (
+        metadata->>'type' IN ('game', 'sport', 'event', 'other')
+        OR title ILIKE ${"%משחק%"}
+        OR title ILIKE ${"%מחזור%"}
+        OR title ILIKE ${"%נערים%"}
+        OR title ILIKE ${"%בני יהודה%"}
+        OR title ILIKE ${"%מול%"}
+      )
+    `;
+  const result = await withDbRetry(() =>
+    query().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/start_time/i.test(message)) return queryWithoutStart();
+      throw error;
+    }),
   );
-  return result.rows.filter((row) =>
-    names.some((name) => assigneeEquals(String(metaObject(row.metadata).child ?? ""), name)),
-  );
+  return result.rows.filter((row) => {
+    const meta = metaObject(row.metadata);
+    return names.some((name) =>
+      assigneeEquals(String(meta.child ?? meta.child_id ?? ""), name),
+    );
+  });
 };
 
 const rowForGame = (game: IbasketballGame, child: string, source: string) => ({
@@ -84,7 +114,7 @@ const rowForGame = (game: IbasketballGame, child: string, source: string) => ({
     league: game.league,
     eventDate: game.date,
     source: "ibasketball",
-    notes: game.round ? `מחזור ${game.round}` : null,
+    notes: mergeEventNotes(game.round ? `מחזור ${game.round}` : null, game.venue),
   }),
 });
 
@@ -95,35 +125,42 @@ const planWorkspaceChanges = (
   source: string,
 ) => {
   const toInsert: Array<{ id: string; title: string; date: string; metadata: unknown }> = [];
-  const toUpdate: Array<{ id: string; date: string; metadata: unknown }> = [];
+  const toUpdate: Array<{ id: string; date: string; metadata: unknown; time: string }> = [];
+  let matched = 0;
   for (const game of games) {
-    const match = existing.find((row) => {
+    const matchable = existing.map((row) => {
       const meta = metaObject(row.metadata);
-      return sameGameIdentity(game, {
-        ...parseGameIdentity(String(row.title ?? ""), String(meta.notes ?? "")),
-        date: String(row.date ?? ""),
-      });
+      return {
+        ...row,
+        notes: typeof meta.notes === "string" ? meta.notes : null,
+        type: typeof meta.type === "string" ? meta.type : null,
+      };
     });
+    const match = findMatchingScheduleRow(game, matchable);
     if (!match) {
       toInsert.push(rowForGame(game, child, source));
       continue;
     }
+    matched += 1;
     const meta = metaObject(match.metadata);
-    const oldTime = normalizeGridTime(String(meta.time ?? meta.startTime ?? "")) ?? String(meta.time ?? "");
+    const oldTime = rowTime(match);
     if (String(match.date ?? "") === game.date && oldTime === game.time) continue;
     toUpdate.push({
       id: match.id,
       date: game.date,
+      time: game.time,
       metadata: {
         ...meta,
         time: game.time,
+        startTime: game.time,
         eventDate: game.date,
         dayIndex: weekdayIndexUtc(game.date),
+        type: meta.type === "game" || meta.type === "sport" ? meta.type : "game",
         notes: mergeEventNotes(typeof meta.notes === "string" ? meta.notes : null, IBASKETBALL_UPDATE_NOTE),
       },
     });
   }
-  return { toInsert, toUpdate };
+  return { toInsert, toUpdate, matched };
 };
 
 export async function POST() {
@@ -152,12 +189,26 @@ export async function POST() {
       [...localRows, ...linkedRows].map((row) => String(row.title ?? "")),
       IBASKETBALL_TEAM_FALLBACK,
     );
-    const games = fetched;
+    const games = fetched.games;
+
+    if (!games.length) {
+      const detail = fetched.warnings.length ? ` (${fetched.warnings.join("; ")})` : "";
+      return NextResponse.json(
+        {
+          success: false,
+          error: `לא נמצאו משחקים של ${team} באתר האיגוד (ליגה 2026-214).${detail}`,
+          fetched: 0,
+          added: 0,
+          updated: 0,
+        },
+        { status: 502 },
+      );
+    }
 
     const localPlan = planWorkspaceChanges(games, localRows, localChild, "ibasketball");
     const linkedPlan = linkedReady
       ? planWorkspaceChanges(games, linkedRows, remoteChild, "ibasketball")
-      : { toInsert: [], toUpdate: [] };
+      : { toInsert: [], toUpdate: [], matched: 0 };
 
     const writes: Array<Promise<unknown>> = [];
     if (localPlan.toInsert.length) writes.push(insertScheduleRows(localPlan.toInsert));
@@ -171,19 +222,26 @@ export async function POST() {
     const updated = localPlan.toUpdate.length;
     const linkedAdded = linkedPlan.toInsert.length;
     const linkedUpdated = linkedPlan.toUpdate.length;
-    const parts = [`נוספו ${added} משחקים`, `עודכנו ${updated}`];
+    const parts = [
+      `נמצאו ${games.length} משחקים באיגוד`,
+      `נוספו ${added}`,
+      `עודכנו ${updated}`,
+    ];
     if (linkedReady) parts.push(`אצל אריאל: נוספו ${linkedAdded}, עודכנו ${linkedUpdated}`);
-    else if (games.length) parts.push("לו״ז החברים לא הוגדר (LINKED_FAMILY_DATABASE_URL)");
+    else parts.push("לו״ז החברים לא הוגדר (LINKED_FAMILY_DATABASE_URL)");
 
     return NextResponse.json({
       success: true,
       team,
       fetched: games.length,
+      sources: fetched.sources,
+      warnings: fetched.warnings,
+      matched: localPlan.matched,
       added,
       updated,
       linkedAdded,
       linkedUpdated,
-      message: `${parts.join(", ")}.`,
+      message: `${parts.join(" — ")}.`,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

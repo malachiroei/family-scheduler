@@ -301,7 +301,7 @@ export async function insertScheduleRows(
 }
 
 export async function updateScheduleRows(
-  rows: Array<{ id: string; date: string; metadata: unknown }>,
+  rows: Array<{ id: string; date: string; metadata: unknown; time?: string }>,
   client?: PgClient | null,
 ): Promise<number> {
   if (!rows.length) return 0;
@@ -311,26 +311,54 @@ export async function updateScheduleRows(
   if (!db) {
     throw new Error("Missing database configuration");
   }
-  return withDbRetry(async () => {
-    try {
-      const count = await db.begin(async (tx) => {
-        await tx`SELECT set_config('statement_timeout', '25000', true)`;
-        const dates = rows.map((row) => row.date);
-        const metas = rows.map((row) => JSON.stringify(row.metadata ?? {}));
+  const dates = rows.map((row) => row.date);
+  const metas = rows.map((row) => JSON.stringify(row.metadata ?? {}));
+  const times = rows.map((row) => {
+    const meta = row.metadata && typeof row.metadata === "object" ? (row.metadata as Record<string, unknown>) : {};
+    return row.time || String(meta.time ?? "");
+  });
+  const runUpdate = async (withStartTime: boolean) =>
+    db.begin(async (tx) => {
+      await tx`SELECT set_config('statement_timeout', '25000', true)`;
+      if (withStartTime) {
         const result = await tx`
           UPDATE schedule AS s
-          SET "date" = x.date::date, metadata = x.metadata::jsonb
+          SET "date" = x.date::date, metadata = x.metadata::jsonb, start_time = NULLIF(x.time, '')
           FROM unnest(
             ${ids}::uuid[],
             ${dates}::date[],
-            ${metas}::text[]
-          ) AS x(id, date, metadata)
+            ${metas}::text[],
+            ${times}::text[]
+          ) AS x(id, date, metadata, time)
           WHERE s.id::text = x.id::text
         `;
         return result.count;
-      });
-      return count;
+      }
+      const result = await tx`
+        UPDATE schedule AS s
+        SET "date" = x.date::date, metadata = x.metadata::jsonb
+        FROM unnest(
+          ${ids}::uuid[],
+          ${dates}::date[],
+          ${metas}::text[]
+        ) AS x(id, date, metadata)
+        WHERE s.id::text = x.id::text
+      `;
+      return result.count;
+    });
+  return withDbRetry(async () => {
+    try {
+      return await runUpdate(true);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/start_time/i.test(message)) {
+        try {
+          return await runUpdate(false);
+        } catch (retryError) {
+          logDbError(retryError);
+          throw retryError;
+        }
+      }
       logDbError(error);
       throw error;
     }
