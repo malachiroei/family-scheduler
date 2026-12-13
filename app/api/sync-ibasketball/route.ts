@@ -17,12 +17,13 @@ import {
   IBASKETBALL_UPDATE_NOTE,
   inferTeamNameFromTitles,
   parseUploadedIbasketballFile,
+  rowMatchesAssignees,
+  scheduleDateKey,
   type IbasketballGame,
 } from "@/app/lib/ibasketballSync";
 import { mergeEventNotes, normalizeGridTime } from "@/app/lib/monthlyCalendar";
 import { isSpreadsheetUpload } from "@/app/lib/parseFixtureWorkbook";
 import { weekdayIndexUtc } from "@/app/lib/scheduleDate";
-import { assigneeEquals } from "@/app/lib/scheduleDedup";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 
 export const revalidate = 0;
@@ -34,6 +35,7 @@ type ScheduleRow = {
   title: string;
   date: string;
   start_time?: string | null;
+  child_id?: string | null;
   metadata: Record<string, unknown> | null;
 };
 
@@ -60,11 +62,45 @@ const loadGameRows = async (
   assignees: string | string[],
 ): Promise<ScheduleRow[]> => {
   const names = (Array.isArray(assignees) ? assignees : [assignees]).filter(Boolean);
-  const query = () => run<ScheduleRow>`
-      SELECT id::text AS id, title, "date"::text AS date, metadata, start_time
+  const whereGames = (includeStart: boolean, includeChildId: boolean) => {
+    if (includeStart && includeChildId) {
+      return run<ScheduleRow>`
+        SELECT id::text AS id, title, "date"::date::text AS date, metadata, start_time, child_id
+        FROM schedule
+        WHERE (
+          metadata->>'type' IN ('game', 'sport', 'event', 'other')
+          OR COALESCE(metadata->>'category', '') IN ('game', 'sport', 'event', 'other')
+          OR title ILIKE ${"%משחק%"}
+          OR title ILIKE ${"%מחזור%"}
+          OR title ILIKE ${"%נערים%"}
+          OR title ILIKE ${"%ילדים%"}
+          OR title ILIKE ${"%בני יהודה%"}
+          OR title ILIKE ${"%מול%"}
+        )
+      `;
+    }
+    if (includeStart) {
+      return run<ScheduleRow>`
+        SELECT id::text AS id, title, "date"::date::text AS date, metadata, start_time
+        FROM schedule
+        WHERE (
+          metadata->>'type' IN ('game', 'sport', 'event', 'other')
+          OR COALESCE(metadata->>'category', '') IN ('game', 'sport', 'event', 'other')
+          OR title ILIKE ${"%משחק%"}
+          OR title ILIKE ${"%מחזור%"}
+          OR title ILIKE ${"%נערים%"}
+          OR title ILIKE ${"%ילדים%"}
+          OR title ILIKE ${"%בני יהודה%"}
+          OR title ILIKE ${"%מול%"}
+        )
+      `;
+    }
+    return run<ScheduleRow>`
+      SELECT id::text AS id, title, "date"::date::text AS date, metadata
       FROM schedule
       WHERE (
         metadata->>'type' IN ('game', 'sport', 'event', 'other')
+        OR COALESCE(metadata->>'category', '') IN ('game', 'sport', 'event', 'other')
         OR title ILIKE ${"%משחק%"}
         OR title ILIKE ${"%מחזור%"}
         OR title ILIKE ${"%נערים%"}
@@ -73,30 +109,27 @@ const loadGameRows = async (
         OR title ILIKE ${"%מול%"}
       )
     `;
-  const queryWithoutStart = () => run<ScheduleRow>`
-      SELECT id::text AS id, title, "date"::text AS date, metadata
-      FROM schedule
-      WHERE (
-        metadata->>'type' IN ('game', 'sport', 'event', 'other')
-        OR title ILIKE ${"%משחק%"}
-        OR title ILIKE ${"%מחזור%"}
-        OR title ILIKE ${"%נערים%"}
-        OR title ILIKE ${"%ילדים%"}
-        OR title ILIKE ${"%בני יהודה%"}
-        OR title ILIKE ${"%מול%"}
-      )
-    `;
+  };
   const result = await withDbRetry(() =>
-    query().catch((error) => {
+    whereGames(true, true).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
-      if (/start_time/i.test(message)) return queryWithoutStart();
+      if (/child_id/i.test(message)) {
+        return whereGames(true, false).catch((inner) => {
+          const innerMessage = inner instanceof Error ? inner.message : String(inner);
+          if (/start_time/i.test(innerMessage)) return whereGames(false, false);
+          throw inner;
+        });
+      }
+      if (/start_time/i.test(message)) return whereGames(false, false);
       throw error;
     }),
   );
-  return result.rows.filter((row) => {
-    const meta = metaObject(row.metadata);
-    return names.some((name) => assigneeEquals(String(meta.child ?? meta.child_id ?? ""), name));
-  });
+  return result.rows.filter((row) =>
+    rowMatchesAssignees(
+      { child_id: row.child_id, metadata: metaObject(row.metadata) },
+      names,
+    ),
+  );
 };
 
 const rowForGame = (game: IbasketballGame, child: string, source: string) => ({
@@ -136,10 +169,17 @@ const planWorkspaceChanges = (
   for (const game of games) {
     const matchable = existing.map((row) => {
       const meta = metaObject(row.metadata);
+      const type =
+        typeof meta.type === "string" && meta.type.trim()
+          ? meta.type
+          : typeof meta.category === "string"
+            ? meta.category
+            : null;
       return {
         ...row,
+        date: scheduleDateKey(row.date) || row.date,
         notes: typeof meta.notes === "string" ? meta.notes : null,
-        type: typeof meta.type === "string" ? meta.type : null,
+        type,
       };
     });
     const match = findMatchingScheduleRow(game, matchable);
@@ -150,7 +190,7 @@ const planWorkspaceChanges = (
     matched += 1;
     const meta = metaObject(match.metadata);
     const oldTime = rowTime(match);
-    if (String(match.date ?? "") === game.date && oldTime === game.time) continue;
+    if (scheduleDateKey(match.date) === scheduleDateKey(game.date) && oldTime === game.time) continue;
     toUpdate.push({
       id: match.id,
       date: game.date,
@@ -207,10 +247,10 @@ const targetsForKind = (kind: IbbaLeagueKind | null): Target[] => {
   const friend = isFriendDeployment();
   if (kind === "kids-center") {
     if (!friend) return [];
-    return [{ child: "אלון", aliases: ["אלון", "alon"], useLinked: false, label: "אלון" }];
+    return [{ child: "אלון", aliases: ["אלון", "alon", "alvn"], useLinked: false, label: "אלון" }];
   }
   if (friend) {
-    return [{ child: mapping.remoteChildName || "אריאל", aliases: ["אריאל", "ariel"], useLinked: false, label: "אריאל" }];
+    return [{ child: mapping.remoteChildName || "אריאל", aliases: ["אריאל", "ariel", "aryal"], useLinked: false, label: "אריאל" }];
   }
   const local: Target = {
     child: mapping.localChildKey || "ravid",
@@ -220,7 +260,7 @@ const targetsForKind = (kind: IbbaLeagueKind | null): Target[] => {
   };
   const linked: Target = {
     child: mapping.remoteChildName || "אריאל",
-    aliases: [mapping.remoteChildName, "אריאל", "ariel"],
+    aliases: [mapping.remoteChildName, "אריאל", "ariel", "aryal"],
     useLinked: true,
     label: mapping.remoteChildName || "אריאל",
   };
@@ -301,7 +341,7 @@ export async function POST(request: NextRequest) {
 
     for (const target of targets) {
       const existing = target.useLinked
-        ? await loadGameRows(linkedSql, target.aliases).catch(() => [] as ScheduleRow[])
+        ? await loadGameRows(linkedSql, target.aliases)
         : await loadGameRows(sql, target.aliases);
       const plan = planWorkspaceChanges(parsed.games, existing, target.child, "ibasketball");
       await applyPlan(plan, target.useLinked);

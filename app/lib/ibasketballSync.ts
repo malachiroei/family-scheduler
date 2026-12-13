@@ -49,6 +49,63 @@ export type MatchableRow = {
   type?: string | null;
 };
 
+/** Friends roster may store Ariel as Hebrew, latin, or the slugify key `aryal`. */
+const CHILD_ALIAS_GROUPS = [
+  ["אריאל", "ariel", "aryal"],
+  ["אלון", "alon", "alvn"],
+  ["רביד", "ravid"],
+] as const;
+
+export const scheduleDateKey = (value: unknown): string =>
+  String(value ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
+
+export const expandChildAliases = (values: Array<string | null | undefined>): string[] => {
+  const out = new Set<string>();
+  for (const value of values) {
+    const token = String(value ?? "")
+      .trim()
+      .toLowerCase();
+    if (token) out.add(token);
+  }
+  for (const group of CHILD_ALIAS_GROUPS) {
+    const members = group.map((item) => item.toLowerCase());
+    if ([...out].some((token) => members.includes(token))) {
+      for (const member of members) out.add(member);
+    }
+  }
+  return [...out];
+};
+
+export const collectRowAssigneeValues = (row: {
+  child_id?: string | null;
+  metadata?: Record<string, unknown> | null;
+}): string[] => {
+  const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+  const category = typeof meta.category === "string" ? meta.category : "";
+  const categoryLooksLikeName =
+    /[\u0590-\u05FF]/.test(category) || /^(ariel|aryal|alon|alvn|ravid|אריאל|אלון|רביד)$/i.test(category.trim());
+  return [
+    row.child_id,
+    meta.child,
+    meta.child_id,
+    meta.child_name,
+    meta.childName,
+    categoryLooksLikeName ? category : "",
+  ]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
+};
+
+export const rowMatchesAssignees = (
+  row: { child_id?: string | null; metadata?: Record<string, unknown> | null },
+  aliases: Array<string | null | undefined>,
+): boolean => {
+  const wanted = new Set(expandChildAliases(aliases));
+  if (!wanted.size) return false;
+  const have = expandChildAliases(collectRowAssigneeValues(row));
+  return have.some((token) => wanted.has(token));
+};
+
 export const decodeHtmlEntities = (raw: string): string =>
   String(raw ?? "")
     .replace(/&quot;|&#34;/g, '"')
@@ -117,8 +174,11 @@ export const opponentAppearsIn = (text: string, opponent: string): boolean => {
 export const isAssociationGameRow = (row: MatchableRow): boolean => {
   const hay = `${row.title ?? ""} ${row.notes ?? ""}`;
   const type = String(row.type ?? "").toLowerCase();
-  if (type === "game") return true;
-  return /משחק|מחזור|\bמול\b/.test(hay);
+  if (type === "game" || type === "sport") return true;
+  if ((type === "event" || type === "other" || !type) && /משחק|מחזור|נערים|ילדים|\bמול\b/.test(hay)) {
+    return true;
+  }
+  return /משחק|מחזור|\bמול\b|נערים/.test(hay);
 };
 
 export const findMatchingScheduleRow = <T extends MatchableRow>(game: IbasketballGame, rows: T[]): T | undefined => {
@@ -130,7 +190,7 @@ export const findMatchingScheduleRow = <T extends MatchableRow>(game: Ibasketbal
       opponentAppearsIn(hay, game.opponent) ||
       (ident.opponent ? teamsMatch(ident.opponent, game.opponent) : false);
     const roundHit = Boolean(game.round && ident.round && game.round === ident.round);
-    const dateHit = String(row.date ?? "") === game.date;
+    const dateHit = scheduleDateKey(row.date) === scheduleDateKey(game.date);
     const gameLike = isAssociationGameRow(row);
     let score = 0;
     if (roundHit && (opp || dateHit)) score = 3;
@@ -141,7 +201,9 @@ export const findMatchingScheduleRow = <T extends MatchableRow>(game: Ibasketbal
   scored.sort((a, b) => b.score - a.score);
   if (!scored.length) return undefined;
   if (scored[0].score === 1) {
-    const weak = scored.filter((item) => item.score === 1 && String(item.row.date ?? "") === game.date);
+    const weak = scored.filter(
+      (item) => item.score === 1 && scheduleDateKey(item.row.date) === scheduleDateKey(game.date),
+    );
     if (weak.length !== 1) return undefined;
     return weak[0].row;
   }

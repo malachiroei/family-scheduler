@@ -78,6 +78,45 @@ assert.equal(id.opponent, "מכבי תל אביב מערב");
 assert.equal(parseGameIdentity("משחק בית — נערים ב'").homeAway, "בית");
 assert.equal(parseGameIdentity("משחק חוץ אליצור רמלה").homeAway, "חוץ");
 
+const scheduleDateKey = (value) => String(value ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
+const isAssociationGameRow = (row) => {
+  const hay = `${row.title ?? ""} ${row.notes ?? ""}`;
+  const type = String(row.type ?? "").toLowerCase();
+  if (type === "game" || type === "sport") return true;
+  if ((type === "event" || type === "other" || !type) && /משחק|מחזור|נערים|ילדים|\bמול\b/.test(hay)) return true;
+  return /משחק|מחזור|\bמול\b|נערים/.test(hay);
+};
+const CHILD_ALIAS_GROUPS = [
+  ["אריאל", "ariel", "aryal"],
+  ["אלון", "alon", "alvn"],
+  ["רביד", "ravid"],
+];
+const expandChildAliases = (values) => {
+  const out = new Set();
+  for (const value of values) {
+    const token = String(value ?? "").trim().toLowerCase();
+    if (token) out.add(token);
+  }
+  for (const group of CHILD_ALIAS_GROUPS) {
+    const members = group.map((item) => item.toLowerCase());
+    if ([...out].some((token) => members.includes(token))) members.forEach((member) => out.add(member));
+  }
+  return [...out];
+};
+const collectRowAssigneeValues = (row) =>
+  [row.child_id, row.metadata?.child, row.metadata?.child_id, row.metadata?.child_name]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
+const rowMatchesAssignees = (row, aliases) => {
+  const wanted = new Set(expandChildAliases(aliases));
+  return expandChildAliases(collectRowAssigneeValues(row)).some((token) => wanted.has(token));
+};
+
+assert.equal(rowMatchesAssignees({ child_id: "ariel", metadata: {} }, ["אריאל"]), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "aryal" } }, ["אריאל", "ariel"]), true);
+assert.equal(rowMatchesAssignees({ metadata: { child_name: "אריאל" } }, ["ariel"]), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "alon" } }, ["אריאל"]), false);
+
 const findMatchingScheduleRow = (game, rows) => {
   const scored = [];
   for (const row of rows) {
@@ -85,8 +124,8 @@ const findMatchingScheduleRow = (game, rows) => {
     const ident = parseGameIdentity(String(row.title ?? ""), row.notes);
     const opp = opponentAppearsIn(hay, game.opponent) || (ident.opponent && normalizeTeamKey(ident.opponent).includes(normalizeTeamKey(game.opponent).split(" ")[0]));
     const roundHit = Boolean(game.round && ident.round && game.round === ident.round);
-    const dateHit = String(row.date ?? "") === game.date;
-    const gameLike = /משחק|מחזור/.test(hay) || row.type === "game";
+    const dateHit = scheduleDateKey(row.date) === scheduleDateKey(game.date);
+    const gameLike = isAssociationGameRow(row);
     let score = 0;
     if (roundHit && (opp || dateHit)) score = 3;
     else if (dateHit && opp) score = 2;
@@ -96,7 +135,7 @@ const findMatchingScheduleRow = (game, rows) => {
   scored.sort((a, b) => b.score - a.score);
   if (!scored.length) return undefined;
   if (scored[0].score === 1) {
-    const weak = scored.filter((item) => item.score === 1 && item.row.date === game.date);
+    const weak = scored.filter((item) => item.score === 1 && scheduleDateKey(item.row.date) === scheduleDateKey(game.date));
     return weak.length === 1 ? weak[0].row : undefined;
   }
   return scored[0].row;
@@ -107,6 +146,12 @@ const thisWeek = findMatchingScheduleRow(
   [{ date: "2026-12-16", title: "משחק בית — נערים ב'", type: "game", notes: "" }],
 );
 assert.equal(thisWeek?.title, "משחק בית — נערים ב'");
+
+const thisWeekEvent = findMatchingScheduleRow(
+  { date: "2026-12-16", opponent: "מכבי תל אביב מערב", round: "8" },
+  [{ date: "2026-12-16 00:00:00", title: "משחק בית — נערים ב'", type: "event", notes: "" }],
+);
+assert.equal(thisWeekEvent?.title, "משחק בית — נערים ב'");
 
 const byRound = findMatchingScheduleRow(
   { date: "2026-12-20", opponent: 'הפועל ת"א/אוסישקין', round: "9" },
