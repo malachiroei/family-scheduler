@@ -3,6 +3,7 @@
 export const IBBA_YOUTH_TA_URL = "https://ibasketball.co.il/league/2026-214/";
 export const IBBA_KIDS_CENTER_URL = "https://ibasketball.co.il/league/2026-365/";
 export const IBBA_BNEI_YEHUDA = "בני יהודה תל אביב";
+export const IBBA_HAPOEL_GIVATAIM_NESHER = "הפועל גבעתיים נשר";
 
 export type IbbaLeagueKind = "youth-ta" | "kids-center";
 
@@ -30,7 +31,7 @@ export const IBBA_KIDS_CENTER: IbbaLeagueProfile = {
   url: IBBA_KIDS_CENTER_URL,
   title: "ילדים ב' מרכז",
   playerLabel: "אלון",
-  teamFallback: IBBA_BNEI_YEHUDA,
+  teamFallback: IBBA_HAPOEL_GIVATAIM_NESHER,
 };
 
 export const detectIbbaLeagueKind = (

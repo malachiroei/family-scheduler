@@ -21,6 +21,7 @@ import {
   inferTeamNameFromTitles,
   mergeRosterIntoAliases,
   parseUploadedIbasketballFile,
+  resolveIbbaTeamForKind,
   rowMatchesAssignees,
   scheduleDateKey,
   type IbasketballGame,
@@ -317,7 +318,7 @@ const targetsForKind = (kind: IbbaLeagueKind | null): Target[] => {
   const friend = isFriendDeployment();
   if (kind === "kids-center") {
     if (!friend) return [];
-    return [{ child: "אלון", aliases: ["אלון", "alon", "alvn"], useLinked: false, label: "אלון" }];
+    return [{ child: "אלון", aliases: ["אלון", "alon", "alvn", "child2"], useLinked: false, label: "אלון" }];
   }
   if (friend) {
     return [{ child: mapping.remoteChildName || "אריאל", aliases: ["אריאל", "ariel", "aryal"], useLinked: false, label: "אריאל" }];
@@ -378,10 +379,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (kind === "kids-center") {
-      const alonRows = await loadGameRows(sql, ["אלון", "alon"]);
+      const roster = await loadRosterMembers(sql);
+      const alonAliases = mergeRosterIntoAliases(["אלון", "alon", "alvn", "child2"], roster).aliases;
+      const alonRows = await loadGameRows(sql, alonAliases);
       const team = inferTeamNameFromTitles(
         alonRows.map((row) => String(row.title ?? "")),
-        process.env.IBASKETBALL_ALON_TEAM?.trim() || IBBA_BNEI_YEHUDA,
+        resolveIbbaTeamForKind("kids-center", parsed.teamsInFile),
         parsed.teamsInFile,
       );
       parsed = parseUploadedIbasketballFile(upload.buffer, upload.fileName, team);

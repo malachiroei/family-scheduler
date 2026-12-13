@@ -24,6 +24,7 @@ import { IBBA_BNEI_YEHUDA } from "@/app/lib/ibasketballLeagues";
 import {
   inferTeamNameFromTitles,
   parseUploadedIbasketballFile,
+  resolveIbbaTeamForKind,
 } from "@/app/lib/ibasketballSync";
 import {
   fixtureSenderKey,
@@ -805,14 +806,17 @@ export async function POST(request: NextRequest) {
             SELECT title FROM schedule
             WHERE metadata->>'child' ILIKE ${"%אלון%"}
                OR metadata->>'child' ILIKE ${"%alon%"}
+               OR metadata->>'child' ILIKE ${"%child2%"}
             LIMIT 80
           `.catch(() => ({ rows: [] as Array<{ title?: unknown }> }));
           const team = inferTeamNameFromTitles(
             alonRows.rows.map((row) => String(row.title ?? "")),
-            process.env.IBASKETBALL_ALON_TEAM?.trim() || IBBA_BNEI_YEHUDA,
+            resolveIbbaTeamForKind("kids-center", uploaded.teamsInFile),
             uploaded.teamsInFile,
           );
           uploaded = parseUploadedIbasketballFile(buffer, fileName, team);
+        } else if (ibbaKind === "youth-ta") {
+          uploaded = parseUploadedIbasketballFile(buffer, fileName, IBBA_BNEI_YEHUDA);
         }
         parsed = {
           games: uploaded.games,

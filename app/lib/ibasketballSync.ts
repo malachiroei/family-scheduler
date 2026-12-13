@@ -2,8 +2,10 @@ import { compactLeagueLabel } from "./fixtureLeague";
 import { similarEventTitles } from "./monthlyCalendar";
 import {
   IBBA_BNEI_YEHUDA,
+  IBBA_HAPOEL_GIVATAIM_NESHER,
   detectIbbaLeagueKind,
   profileForIbbaKind,
+  type IbbaLeagueKind,
   type IbbaLeagueProfile,
 } from "./ibasketballLeagues";
 import {
@@ -17,6 +19,37 @@ import {
 
 export const IBASKETBALL_TEAM_FALLBACK = IBBA_BNEI_YEHUDA;
 export const IBASKETBALL_UPDATE_NOTE = "(עודכן מאתר האיגוד)";
+
+export const alonTeamName = (): string =>
+  (typeof process !== "undefined" && process.env.IBASKETBALL_ALON_TEAM?.trim()) || IBBA_HAPOEL_GIVATAIM_NESHER;
+
+export const looksLikeAlonClub = (name: string): boolean =>
+  Boolean(name) &&
+  (teamsMatch(name, alonTeamName()) ||
+    teamsMatch(name, IBBA_HAPOEL_GIVATAIM_NESHER) ||
+    /הפועל\s*גבעתיים|גבעתיים\s*נשר/.test(name));
+
+export const looksLikeBneiYehudaClub = (name: string): boolean =>
+  Boolean(name) && (teamsMatch(name, IBBA_BNEI_YEHUDA) || /בני יהודה/.test(name));
+
+export const resolveIbbaTeamForKind = (
+  kind: IbbaLeagueKind | null,
+  teamsInFile: string[],
+  teamHint?: string | null,
+): string => {
+  const hinted = (teamHint ?? "").trim();
+  if (hinted) {
+    const hit = teamsInFile.find((name) => teamsMatch(name, hinted));
+    return hit || hinted;
+  }
+  if (kind === "kids-center") {
+    return teamsInFile.find((name) => looksLikeAlonClub(name)) || alonTeamName();
+  }
+  if (kind === "youth-ta") {
+    return teamsInFile.find((name) => looksLikeBneiYehudaClub(name)) || IBBA_BNEI_YEHUDA;
+  }
+  return teamsInFile.find((name) => looksLikeBneiYehudaClub(name)) || IBBA_BNEI_YEHUDA;
+};
 
 const OPPONENT_STOP = new Set([
   "תל",
@@ -370,9 +403,14 @@ export const inferTeamNameFromTitles = (
     const envHit = candidates.find((team) => teamsMatch(team, fallback));
     if (envHit) return envHit;
   }
-  const bneiInFile = candidates.find((team) => /בני יהודה/.test(team));
-  if (bneiInFile) return bneiInFile;
-  if (titles.some((title) => /בני יהודה/.test(title))) return IBBA_BNEI_YEHUDA;
+  const alonInFile = candidates.find((team) => looksLikeAlonClub(team));
+  if (alonInFile && looksLikeAlonClub(fallback)) return alonInFile;
+  const preferBnei = !fallback || looksLikeBneiYehudaClub(fallback);
+  if (preferBnei) {
+    const bneiInFile = candidates.find((team) => looksLikeBneiYehudaClub(team));
+    if (bneiInFile) return bneiInFile;
+    if (titles.some((title) => /בני יהודה/.test(title))) return IBBA_BNEI_YEHUDA;
+  }
   if (candidates.length && titles.length) {
     let best = { name: "", n: 0 };
     for (const team of candidates) {
@@ -397,15 +435,13 @@ export const parseUploadedIbasketballFile = (
   const warnings: string[] = [];
   const teamsInFile = listWorkbookTeams(buffer);
   const preview = parseFixtureWorkbook(buffer, fileName, teamHint || undefined);
+  const hasBnei = teamsInFile.some((name) => looksLikeBneiYehudaClub(name));
+  const hasAlonClub = teamsInFile.some((name) => looksLikeAlonClub(name));
   let kind = detectIbbaLeagueKind(`${preview.league ?? ""} ${listWorkbookHints(buffer)}`, fileName);
-  if (!kind && teamsInFile.some((name) => /בני יהודה/.test(name))) kind = "youth-ta";
+  if (!kind && hasAlonClub && !hasBnei) kind = "kids-center";
+  if (!kind && hasBnei) kind = "youth-ta";
   const profile = profileForIbbaKind(kind);
-  const team =
-    (teamHint ?? "").trim() ||
-    (profile?.kind === "youth-ta"
-      ? teamsInFile.find((name) => /בני יהודה/.test(name)) || IBBA_BNEI_YEHUDA
-      : preview.team) ||
-    IBBA_BNEI_YEHUDA;
+  const team = resolveIbbaTeamForKind(kind, teamsInFile, teamHint) || preview.team || IBBA_BNEI_YEHUDA;
   const parsed = parseFixtureWorkbook(buffer, fileName, team);
   const games: IbasketballGame[] = parsed.games.map((game) => ({ ...game, source: "xlsx" as const }));
   if (!kind) warnings.push("לא זוהתה ליגה אוטומטית — סוננו לפי הקבוצה שזוהתה בקובץ");

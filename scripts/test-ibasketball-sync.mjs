@@ -347,14 +347,35 @@ const byRound = findMatchingScheduleRow(
 );
 assert.ok(byRound);
 
+const looksLikeAlonClub = (name) => /הפועל\s*גבעתיים|גבעתיים\s*נשר/.test(name);
+const resolveIbbaTeamForKind = (kind, teamsInFile, teamHint) => {
+  const hinted = String(teamHint ?? "").trim();
+  if (hinted) return teamsInFile.find((name) => normalizeTeamKey(name) === normalizeTeamKey(hinted)) || hinted;
+  if (kind === "kids-center") return teamsInFile.find((name) => looksLikeAlonClub(name)) || "הפועל גבעתיים נשר";
+  return teamsInFile.find((name) => /בני יהודה/.test(name)) || "בני יהודה תל אביב";
+};
+assert.equal(
+  resolveIbbaTeamForKind("kids-center", ["אליצור נווה דוד רמלה", "הפועל גבעתיים נשר"]),
+  "הפועל גבעתיים נשר",
+);
+assert.equal(
+  resolveIbbaTeamForKind("youth-ta", ["בני יהודה תל אביב", "מכבי תל אביב מערב"]),
+  "בני יהודה תל אביב",
+);
+
 const inferTeamNameFromTitles = (titles, fallback = "בני יהודה תל אביב", candidates = []) => {
   if (fallback && candidates.length) {
     const envHit = candidates.find((team) => normalizeTeamKey(team) === normalizeTeamKey(fallback) || opponentAppearsIn(team, fallback));
     if (envHit) return envHit;
   }
-  const bneiInFile = candidates.find((team) => /בני יהודה/.test(team));
-  if (bneiInFile) return bneiInFile;
-  if (titles.some((title) => /בני יהודה/.test(title))) return "בני יהודה תל אביב";
+  const alonInFile = candidates.find((team) => looksLikeAlonClub(team));
+  if (alonInFile && looksLikeAlonClub(fallback)) return alonInFile;
+  const preferBnei = !fallback || /בני יהודה/.test(fallback);
+  if (preferBnei) {
+    const bneiInFile = candidates.find((team) => /בני יהודה/.test(team));
+    if (bneiInFile) return bneiInFile;
+    if (titles.some((title) => /בני יהודה/.test(title))) return "בני יהודה תל אביב";
+  }
   return fallback;
 };
 assert.equal(inferTeamNameFromTitles(["משחק בית מול מכבי"]), "בני יהודה תל אביב");
@@ -362,6 +383,18 @@ assert.equal(
   inferTeamNameFromTitles([], "הפועל גבעתיים נשר", ["אליצור לוד", "הפועל גבעתיים נשר"]),
   "הפועל גבעתיים נשר",
 );
+
+const friendsAlon = mergeRosterIntoAliases(
+  ["אלון", "alon", "alvn", "child2"],
+  [
+    { key: "child1", name: "אריאל", aliases: ["אריאל", "child1"] },
+    { key: "child2", name: "אלון", aliases: ["אלון", "child2"] },
+  ],
+);
+assert.equal(friendsAlon.writeChild, "child2");
+assert.equal(rowMatchesAssignees({ metadata: { child: "child2" } }, friendsAlon.aliases), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "אלון" } }, friendsAlon.aliases), true);
+assert.equal(rowMatchesAssignees({ metadata: { child: "child1" } }, friendsAlon.aliases), false);
 
 const detectIbbaLeagueKind = (league, fileName) => {
   const hay = `${league ?? ""} ${fileName ?? ""}`;
@@ -392,5 +425,23 @@ const parsedBook = XLSX.read(buffer, { type: "buffer" });
 const rows = XLSX.utils.sheet_to_json(parsedBook.Sheets.Events, { header: 1 });
 assert.equal(rows.length, 4);
 assert.ok(rows.some((row) => String(row[4] ?? "").includes("בני יהודה")));
+
+const kidsSheet = XLSX.utils.aoa_to_sheet([
+  ["ליגה", "תאריך", "שעה", "מחזור", "Home Team", "Away Team", "מגרש"],
+  ["ילדים ב מרכז", "17/12/2026", "17:00", "8", "אליצור נווה דוד רמלה", "הפועל גבעתיים נשר", "פארק עופר"],
+  ["ילדים ב מרכז", "24/12/2026", "18:00", "9", "הפועל גבעתיים נשר", "אליצור לוד", "שמעוני"],
+  ["ילדים ב מרכז", "31/12/2026", "17:00", "10", "מכבי רמת גן", "אליצור לוד", "רמת גן"],
+]);
+const kidsBook = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(kidsBook, kidsSheet, "Events");
+const kidsBuffer = XLSX.write(kidsBook, { type: "buffer", bookType: "xlsx" });
+const kidsParsed = XLSX.read(kidsBuffer, { type: "buffer" });
+const kidsRows = XLSX.utils.sheet_to_json(kidsParsed.Sheets.Events, { header: 1 }).slice(1);
+const alonClub = resolveIbbaTeamForKind("kids-center", kidsRows.flatMap((row) => [String(row[4] ?? ""), String(row[5] ?? "")]));
+assert.equal(alonClub, "הפועל גבעתיים נשר");
+const alonGames = kidsRows.filter((row) => looksLikeAlonClub(String(row[4] ?? "")) || looksLikeAlonClub(String(row[5] ?? "")));
+assert.equal(alonGames.length, 2);
+assert.ok(alonGames.some((row) => String(row[4] ?? "").includes("אליצור נווה דוד")));
+assert.equal(detectIbbaLeagueKind("ילדים ב מרכז", "2026-365.xlsx"), "kids-center");
 
 console.log("ibasketball/cross-family unit checks passed");
