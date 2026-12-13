@@ -254,6 +254,7 @@ export default function AgentChat({
   const flushingRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
   const pendingVisionRef = useRef<PendingVision | null>(null);
+  const lastCommitTextRef = useRef("");
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -408,6 +409,7 @@ export default function AgentChat({
     setHistoryOpen(false);
     pendingRef.current.clear();
     pendingVisionRef.current = null;
+    lastCommitTextRef.current = "";
     setPdf(null);
     try {
       window.localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, "[]");
@@ -478,11 +480,15 @@ export default function AgentChat({
   };
 
   const send = async (override?: string) => {
-    const text = (override ?? input).trim();
+    const rawText = (override ?? input).trim();
+    const text =
+      rawText === "נסו שוב" && lastCommitTextRef.current ? lastCommitTextRef.current : rawText;
     if ((!text && !image && !spreadsheet && !pdf) || busy) return;
+    if (text && text !== "נסו שוב") lastCommitTextRef.current = text;
     const sentImage = image;
     const sentFile = spreadsheet;
     const sentPdf = pdf;
+    const parsedEventCount = Array.isArray(draft?.events) ? draft.events.length : 0;
     // Recent turns (failed replies excluded) so the model keeps multi-turn context.
     const history = messages
       .filter((m) => !m.isError && !m.source)
@@ -508,11 +514,14 @@ export default function AgentChat({
       };
     }
     const carriedVision = !sentImage && !sentPdf && !sentFile ? pendingVisionRef.current : null;
+    // Already-parsed events (e.g. tap "אלון" / "נסו שוב") must not re-run PDF/image vision.
     const visionForRequest = agentImage
       ? { dataUrl: agentImage.dataUrl, mime: agentImage.mime, kind: "image" as const }
       : sentPdf
         ? { dataUrl: sentPdf.dataUrl, mime: sentPdf.mime || "application/pdf", kind: "pdf" as const, fileName: sentPdf.name }
-        : carriedVision;
+        : parsedEventCount > 0
+          ? null
+          : carriedVision;
     addMessage({
       role: "user",
       content: text || (sentFile ? `קובץ: ${sentFile.name}` : sentPdf ? `קובץ: ${sentPdf.name}` : "(צילום מסך)"),
@@ -567,17 +576,24 @@ export default function AgentChat({
         pendingVisionRef.current = null;
         onSaved?.(Array.isArray(data.events) ? data.events : []);
         return;
-      } else if (Array.isArray(data?.missing_fields)) {
+      } else if (Array.isArray(data?.missing_fields) && data.missing_fields.length > 0) {
         setDraft(data.draft ?? null);
         setQuickReplies(Array.isArray(data.quick_replies) ? data.quick_replies : []);
         setAssigneeOptions(Array.isArray(data.assignee_options) ? data.assignee_options : []);
         setSelectedAssignees([]);
         addMessage({ role: "assistant", content: data.question || "חסר לי מידע נוסף." });
       } else {
+        if (data?.draft) setDraft(data.draft);
+        if (Array.isArray(data?.assignee_options) && data.assignee_options.length) {
+          setAssigneeOptions(data.assignee_options);
+        }
+        const retryReplies = Array.isArray(data?.quick_replies) ? data.quick_replies : ["נסו שוב"];
+        setQuickReplies((prev) => [...new Set(["נסו שוב", ...retryReplies, ...prev])]);
         const detail = data?.error || raw.replace(/<[^>]*>/g, " ").trim().slice(0, 200) || res.statusText || "אין פירוט";
         addMessage({ role: "assistant", content: `⚠️ משהו השתבש (${res.status}): ${detail}`, isError: true });
       }
     } catch (e) {
+      setQuickReplies((prev) => (prev.includes("נסו שוב") ? prev : ["נסו שוב", ...prev]));
       addMessage({
         role: "assistant",
         content: `⚠️ שגיאת רשת: ${e instanceof Error ? e.message : String(e)}`,

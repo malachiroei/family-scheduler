@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { sql, sqlJson } from "@/app/lib/db";
+import { insertScheduleRows, sql, withDbRetry, WRITE_TIMEOUT_MS } from "@/app/lib/db";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 import { sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { sendPushToAll } from "@/app/lib/push";
@@ -34,7 +34,7 @@ import {
 import { applyGeminiKeyToProcessEnv, resolveGeminiApiKey, resolveOpenAIApiKey } from "@/app/lib/llmKeys";
 
 export const revalidate = 0;
-export const maxDuration = 60;
+export const maxDuration = 30;
 
 const GEMINI_MODELS = ["gemini-3.8-flash"] as const;
 const GEMINI_TIMEOUT_MS = 45_000;
@@ -741,6 +741,7 @@ export async function POST(request: NextRequest) {
       if (spreadsheetUploaded || previousDraft.events.length === 0 || text.length > 100) return null;
       if (/\d{1,2}[:.]\d{2}/.test(text)) return null;
       if (mentionedKids.length >= 1) return mentionedKids;
+      if (/^נסו שוב/.test(text) && previousDraft.child_name) return [previousDraft.child_name];
       if (CONFIRM_YES_RE.test(text)) {
         const lastAssistant = [...history].reverse().find((h) => h.role === "assistant")?.content ?? "";
         const m = lastAssistant.match(new RegExp(`לשבץ[^?]*עבור (${roster.memberAliasPattern})\\?`));
@@ -795,8 +796,17 @@ export async function POST(request: NextRequest) {
         league: parsed.league,
         team: parsed.team || null,
       };
-    } else if (replyChild && !vision) {
-      draft = { ...previousDraft, child_name: replyChild, needs_confirm: false };
+    } else if (
+      previousDraft.events.length > 0 &&
+      (replyChild || previousDraft.child_name) &&
+      text.length <= 100 &&
+      !/\d{1,2}[:.]\d{2}/.test(text)
+    ) {
+      draft = {
+        ...previousDraft,
+        child_name: replyChild ?? previousDraft.child_name,
+        needs_confirm: false,
+      };
       // The user clarified it is for Johnny: make the saved title say so ("תספורת" -> "תספורת לג'וני").
       if (/ג['׳’]?וני/.test(text)) {
         draft.events = draft.events.map((e) => {
@@ -1018,20 +1028,75 @@ export async function POST(request: NextRequest) {
       return m ? Number(m[1]) * 60 + Number(m[2]) : null;
     };
     const isGameLike = (title: string) => /משחק/.test(title) || /\bgame\b/i.test(title);
+    type ExistingRow = { title?: string; date?: string; metadata?: Record<string, unknown> };
+    const candidates: Array<{
+      title: string;
+      date: string;
+      time: string;
+      child: Child;
+      type: EventType;
+      metadata: ReturnType<typeof buildMetadataFromIncoming>;
+    }> = [];
     for (const kid of kids) for (const e of draft.events) {
       const date = e.date as string;
       const time = e.time as string;
       const type: EventType = e.type ?? (roster.isParentMemberKey(kid) ? "other" : "sport");
       const title = e.title ?? e.keyword ?? TYPE_LABEL[type];
-      if (isGameLike(title)) {
-        const existing = await sql`
-          SELECT title, metadata
-          FROM schedule
-          WHERE "date"::text = ${date}
-        `;
-        const newMins = timeMinutes(time);
-        const kidKeys = roster.getMemberKeysFromChildField(kid);
-        const alreadyHaveGame = (existing.rows as Array<{ title?: string; metadata?: Record<string, unknown> }>).some((row) => {
+      candidates.push({
+        title,
+        date,
+        time,
+        child: kid,
+        type,
+        metadata: buildMetadataFromIncoming({
+          dayIndex: dayIndexOf(date),
+          time,
+          child: kid,
+          type,
+          title,
+          isRecurring: false,
+          completed: false,
+          sendNotification: true,
+          requireConfirmation: false,
+          needsAck: false,
+          reminderLeadMinutes: null,
+          userId: "agent",
+          notified: false,
+          league: e.league ?? draft.league ?? null,
+          eventDate: date,
+          source: draft.import_kind === "fixtures" ? "fixtures" : "agent",
+          notes: e.notes ?? null,
+        }),
+      });
+    }
+
+    const uniqueDates = [...new Set(candidates.map((row) => row.date))];
+    let existingRows: ExistingRow[] = [];
+    if (uniqueDates.length) {
+      const existing = await withDbRetry(() => sql<ExistingRow>`
+        SELECT title, "date"::text AS date, metadata
+        FROM schedule
+        WHERE "date"::text = ANY(${uniqueDates})
+      `);
+      existingRows = existing.rows;
+    }
+
+    for (const candidate of candidates) {
+      const kidKeys = roster.getMemberKeysFromChildField(candidate.child);
+      const newMins = timeMinutes(candidate.time);
+      const isDup = existingRows.some((row) => {
+        const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+        return (
+          String(row.title ?? "") === candidate.title &&
+          String(row.date ?? "") === candidate.date &&
+          String(meta.time ?? "") === candidate.time &&
+          String(meta.child ?? "") === candidate.child
+        );
+      });
+      if (isDup) continue;
+      if (isGameLike(candidate.title)) {
+        const alreadyHaveGame = existingRows.some((row) => {
+          if (String(row.date ?? "") !== candidate.date) return false;
           if (!isGameLike(String(row.title ?? ""))) return false;
           const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
           const oldMins = timeMinutes(String(meta.time ?? ""));
@@ -1042,27 +1107,8 @@ export async function POST(request: NextRequest) {
         if (alreadyHaveGame) continue;
       }
       const id = crypto.randomUUID();
-      const metadata = buildMetadataFromIncoming({
-        dayIndex: dayIndexOf(date),
-        time,
-        child: kid,
-        type,
-        title,
-        isRecurring: false,
-        completed: false,
-        sendNotification: true,
-        requireConfirmation: false,
-        needsAck: false,
-        reminderLeadMinutes: null,
-        userId: "agent",
-        notified: false,
-        league: e.league ?? draft.league ?? null,
-        eventDate: date,
-        source: draft.import_kind === "fixtures" ? "fixtures" : "agent",
-        notes: e.notes ?? null,
-      });
-      rowsToInsert.push({ id, title, date, metadata });
-      saved.push({ id, title, date, time, child: kid, type });
+      rowsToInsert.push({ id, title: candidate.title, date: candidate.date, metadata: candidate.metadata });
+      saved.push({ id, title: candidate.title, date: candidate.date, time: candidate.time, child: candidate.child, type: candidate.type });
     }
 
     if (saved.length === 0) {
@@ -1074,42 +1120,32 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // The only DB work on the critical path: INSERT(s), capped at 6s so we answer before Vercel's 504.
-    const insertAll = (async () => {
-      for (const r of rowsToInsert) {
-        // Idempotent: re-running the same request must not create a second identical event.
-        const duplicate = await sql`
-          SELECT 1 FROM schedule
-          WHERE title = ${r.title}
-            AND "date"::text = ${r.date}
-            AND metadata->>'time' = ${r.metadata.time}
-            AND metadata->>'child' = ${r.metadata.child}
-          LIMIT 1
-        `;
-        if (duplicate.rowCount > 0) continue;
-        await sql`
-          INSERT INTO schedule (id, title, "date", metadata)
-          VALUES (${r.id}, ${r.title}, ${r.date}, ${sqlJson(r.metadata)})
-        `;
-      }
-    })();
+    const insertAll = insertScheduleRows(rowsToInsert);
     let insertTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         insertAll,
         new Promise<never>((_, reject) => {
           insertTimer = setTimeout(
-            () => reject(new Error("DB insert timed out after 6s")),
-            rowsToInsert.length > 8 ? 12000 : 6000,
+            () => reject(new Error(`DB insert timed out after ${WRITE_TIMEOUT_MS / 1000}s`)),
+            WRITE_TIMEOUT_MS,
           );
         }),
       ]);
     } catch (dbError) {
-      insertAll.catch(() => undefined); // avoid unhandled rejection if it fails after the timeout
-      console.error("[agent] INSERT INTO schedule failed", { child, events: saved, details: describeError(dbError) });
+      insertAll.catch(() => undefined);
+      console.error("[agent] INSERT INTO schedule failed", { child, events: saved.length, details: describeError(dbError) });
       const timedOut = dbError instanceof Error && /timed out/.test(dbError.message);
       return NextResponse.json(
-        { success: false, error: timedOut ? "מסד הנתונים לא הגיב תוך 6 שניות, נסו שוב" : `DB insert failed: ${describeError(dbError)}` },
+        {
+          success: false,
+          error: timedOut
+            ? "מסד הנתונים לא הגיב תוך 25 שניות, נסו שוב"
+            : `DB insert failed: ${describeError(dbError)}`,
+          draft,
+          assignee_options: roster.memberDisplayNames,
+          quick_replies: ["נסו שוב"],
+        },
         { status: timedOut ? 504 : 500 },
       );
     } finally {

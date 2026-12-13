@@ -189,6 +189,45 @@ export function resetPostgresClient() {
   }
 }
 
+/** Agent / schedule bulk writes: long enough for 15–30 rows, under a 30s function budget. */
+export const WRITE_TIMEOUT_MS = 25_000;
+
+export async function insertScheduleRows(
+  rows: Array<{ id: string; title: string; date: string; metadata: unknown }>,
+): Promise<number> {
+  if (!rows.length) return 0;
+  const client = getPostgres();
+  if (!client) {
+    throw new Error("Missing database configuration");
+  }
+  return withDbRetry(async () => {
+    try {
+      const count = await client.begin(async (tx) => {
+        await tx`SELECT set_config('statement_timeout', '25000', true)`;
+        const ids = rows.map((row) => row.id);
+        const titles = rows.map((row) => row.title);
+        const dates = rows.map((row) => row.date);
+        const metas = rows.map((row) => JSON.stringify(row.metadata ?? {}));
+        const result = await tx`
+          INSERT INTO schedule (id, title, "date", metadata)
+          SELECT x.id, x.title, x.date::date, x.metadata::jsonb
+          FROM unnest(
+            ${ids}::text[],
+            ${titles}::text[],
+            ${dates}::text[],
+            ${metas}::text[]
+          ) AS x(id, title, date, metadata)
+        `;
+        return result.count;
+      });
+      return count;
+    } catch (error) {
+      logDbError(error);
+      throw error;
+    }
+  });
+}
+
 /** One retry, 1s apart, after a cold-start connection or statement timeout. */
 export async function withDbRetry<T>(run: () => Promise<T>, waitMs = 1000): Promise<T> {
   try {
