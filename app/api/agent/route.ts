@@ -1,5 +1,21 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { insertScheduleRows, newScheduleEventId, sql, withDbRetry, WRITE_TIMEOUT_MS } from "@/app/lib/db";
+import {
+  getLinkedPostgres,
+  insertScheduleRows,
+  isLinkedFamilyConfigured,
+  linkedSql,
+  newScheduleEventId,
+  sql,
+  withDbRetry,
+  WRITE_TIMEOUT_MS,
+} from "@/app/lib/db";
+import {
+  CROSS_FAMILY_ASSIGNEE_LABEL,
+  getCrossFamilyMapping,
+  isCrossFamilyAssigneeText,
+  isCrossFamilyChipEnabled,
+} from "@/app/lib/crossFamily";
+import { isDuplicateScheduleEvent } from "@/app/lib/scheduleDedup";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 import { sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { sendPushToAll } from "@/app/lib/push";
@@ -362,7 +378,7 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
 - שלילה מוחלטת של הסקת בעלים מביטויי אישור/ברכה: "רועי רשמתי", "היי רועי", "שלום סיון", "תודה רועי" — אלה לעולם אינם אומרים שהאירוע שייך לאדם. אל תסיק מהם child_name.
 - כלל ברזל: תספורת / וטרינר / חיסון לכלב, כל אירוע של הכלב, וכל מקרה ש"ג'וני"/"גוני" מופיע בשם איש הקשר או השיחה (למשל "מירב גוני ספרית") — לעולם child_name: null, גם אם כתוב "רועי רשמתי". כותרת האירוע יכולה להיות פשוט "תספורת". לאירועי כלב type="dog".
 - כרטיסיית תור מקופת חולים / מכבי / כללית / מאוחדת / "תור במרפאה" היא שיבוץ ליומן (לא ייעוץ רפואי). חלץ תאריך (גם 28/10/26), שעה, ושם המטופל אם כתוב על הכרטיס. אם השם הוא בן משפחה — זה child_name. כותרת: "תור במרפאה" (או שם הרופא/מכון אם כתוב), type="other".
-- child_name = בן משפחה אחד לכל ההודעה: ${roster.members.map((m) => `${m.key} (${m.name})`).join(", ")} — רק אם מוזכר במפורש בקלט החדש או בטיוטה. אחרת null. אל תנחש ואל תסיק לפי סוג הפעילות או לפי הדפוסים (ההחלטה בצד השרת).
+- child_name = בן משפחה אחד לכל ההודעה: ${roster.members.map((m) => `${m.key} (${m.name})`).join(", ")} — רק אם מוזכר במפורש בקלט החדש או בטיוטה. אחרת null. אל תנחש ואל תסיק לפי סוג הפעילות או לפי הדפוסים (ההחלטה בצד השרת). בחירת "${CROSS_FAMILY_ASSIGNEE_LABEL}" משבצת לרביד בלוח הנוכחי (child_name = ravid) ומועתקת גם לאריאל בלוח החברים — אל תחפש את אריאל ברשימת בני המשפחה המקומית.
 - סוגים: dog, gym, sport, game, lesson, dance, other. כדורסל/כדורגל/אימון = sport. משחק בית/חוץ = game.
 - בחן תמיד קודם כל את החלק העליון ביותר של צילום המסך (שם קבוצת הוואטסאפ, שם השולח או כותרת השיחה) — הוא נותן את ההקשר לכל האירועים בצילום.
 - אסור להשתמש בכותרות גנריות כמו "פעילות", "אירוע", "פגישה" או "משימה". השתמש בשם הקבוצה/השיחה ובתוכן ההודעה כדי לתת כותרת משמעותית. אם הקבוצה עוסקת באימונים/משחקים (למשל "ילדות ב", "קט-סל", "נוער", "אימון", "משחקים") — כותרת האירוע "אימון כדורסל" (או "אימון" אם אין רמז לכדורסל), type="sport".
@@ -730,12 +746,22 @@ export async function POST(request: NextRequest) {
     // Shortcut: a short reply ("עמית", "כן, עבור רביד", "עבור אלין", or a bare "כן" to the last
     // suggestion) answering the pending child question. Names still count when the previous image is
     // re-attached, so a follow-up "אלון" assigns the parsed grid to that child.
-    const mentionedKids: Child[] =
-      spreadsheetUploaded || text.length > 100
-        ? []
-        : /(^|\s)(כולם|כל המשפחה|כל בני המשפחה)(\s|$|[.,!])/.test(text)
-          ? [...roster.memberKeys]
-          : roster.findMembersMentionedInText(text).map((member) => member.key);
+    const crossFamilyRequested = isCrossFamilyChipEnabled() && isCrossFamilyAssigneeText(text);
+    const crossFamily = getCrossFamilyMapping();
+    const crossFamilyLocalChild =
+      roster.resolveMemberKey(crossFamily.localChildKey) ||
+      roster.resolveMemberKey(crossFamily.localChildName) ||
+      (roster.memberKeys.includes(crossFamily.localChildKey) ? crossFamily.localChildKey : null);
+    const mentionedKids: Child[] = (() => {
+      const base =
+        spreadsheetUploaded || text.length > 100
+          ? []
+          : /(^|\s)(כולם|כל המשפחה|כל בני המשפחה)(\s|$|[.,!])/.test(text)
+            ? [...roster.memberKeys]
+            : roster.findMembersMentionedInText(text).map((member) => member.key);
+      if (!crossFamilyRequested || !crossFamilyLocalChild) return base;
+      return [crossFamilyLocalChild, ...base.filter((key) => key !== crossFamilyLocalChild)];
+    })();
 
     const replyKids: Child[] | null = (() => {
       // Only while a draft is waiting for its owner, and only for a short free-text reply that does not
@@ -980,6 +1006,9 @@ export async function POST(request: NextRequest) {
           : isGirlsGroup(draft.sender_or_group)
             ? [...roster.childDisplayNames, ...roster.memberDisplayNames.filter((n) => !roster.childDisplayNames.includes(n))]
             : [...roster.memberDisplayNames];
+      if (askingOwner && isCrossFamilyChipEnabled() && !assigneeOptions.includes(CROSS_FAMILY_ASSIGNEE_LABEL)) {
+        assigneeOptions.unshift(CROSS_FAMILY_ASSIGNEE_LABEL);
+      }
       // Joint choices that save for everyone in one tap ("רועי וסיון", "כולם"); the reply text names each person.
       const assigneeCombos: string[] = [];
       if (askingOwner && !isFixtures) {
@@ -988,6 +1017,9 @@ export async function POST(request: NextRequest) {
           assigneeCombos.push(...roster.familyPairOptions.map((pair) => pair.label.replace(" (ביחד)", "")));
         }
         assigneeCombos.push("כולם");
+      }
+      if (askingOwner && isCrossFamilyChipEnabled() && !assigneeCombos.includes(CROSS_FAMILY_ASSIGNEE_LABEL)) {
+        assigneeCombos.unshift(CROSS_FAMILY_ASSIGNEE_LABEL);
       }
       const quick: string[] = !askingOwner
         ? []
@@ -1009,11 +1041,6 @@ export async function POST(request: NextRequest) {
     const saved: Array<{ id: string; title: string; date: string; time: string; child: Child; type: EventType }> = [];
     const rowsToInsert: Array<{ id: string; title: string; date: string; metadata: ReturnType<typeof buildMetadataFromIncoming> }> = [];
     const kids: Child[] = multiKids ?? [child];
-    const timeMinutes = (value: string) => {
-      const m = String(value ?? "").trim().match(/^(\d{1,2}):(\d{2})/);
-      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-    };
-    const isGameLike = (title: string) => /משחק/.test(title) || /\bgame\b/i.test(title);
     type ExistingRow = { title?: string; date?: string; metadata?: Record<string, unknown> };
     const candidates: Array<{
       title: string;
@@ -1069,20 +1096,11 @@ export async function POST(request: NextRequest) {
 
     for (const candidate of candidates) {
       const kidKeys = roster.getMemberKeysFromChildField(candidate.child);
-      const newMins = timeMinutes(candidate.time);
       const sameAssignee = (rawChild: string) => {
         const oldKeys = roster.getMemberKeysFromChildField(rawChild);
         return kidKeys.some((key) => oldKeys.includes(key)) || rawChild === candidate.child;
       };
-      const isDup = existingRows.some((row) => {
-        const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
-        if (String(row.date ?? "") !== candidate.date) return false;
-        const oldTime = normalizeGridTime(String(meta.time ?? meta.startTime ?? "")) ?? String(meta.time ?? "");
-        if (oldTime !== candidate.time) return false;
-        if (!sameAssignee(String(meta.child ?? meta.child_id ?? ""))) return false;
-        return similarEventTitles(String(row.title ?? ""), candidate.title);
-      });
-      if (isDup) continue;
+      if (isDuplicateScheduleEvent(existingRows, candidate, sameAssignee)) continue;
       const queuedDup = saved.some(
         (row) =>
           row.date === candidate.date &&
@@ -1091,24 +1109,12 @@ export async function POST(request: NextRequest) {
           similarEventTitles(row.title, candidate.title),
       );
       if (queuedDup) continue;
-      if (isGameLike(candidate.title)) {
-        const alreadyHaveGame = existingRows.some((row) => {
-          if (String(row.date ?? "") !== candidate.date) return false;
-          if (!isGameLike(String(row.title ?? ""))) return false;
-          const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
-          const oldMins = timeMinutes(String(meta.time ?? ""));
-          if (newMins == null || oldMins == null || Math.abs(newMins - oldMins) > 45) return false;
-          const oldKeys = roster.getMemberKeysFromChildField(String(meta.child ?? ""));
-          return kidKeys.some((key) => oldKeys.includes(key));
-        });
-        if (alreadyHaveGame) continue;
-      }
       const id = newScheduleEventId();
       rowsToInsert.push({ id, title: candidate.title, date: candidate.date, metadata: candidate.metadata });
       saved.push({ id, title: candidate.title, date: candidate.date, time: candidate.time, child: candidate.child, type: candidate.type });
     }
 
-    if (saved.length === 0) {
+    if (saved.length === 0 && !crossFamilyRequested) {
       return NextResponse.json({
         success: true,
         message: "המשחקים האלה כבר מופיעים בלו״ז באותו יום ושעה — לא נוספה כפילות.",
@@ -1117,36 +1123,97 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const insertAll = insertScheduleRows(rowsToInsert);
-    let insertTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        insertAll,
-        new Promise<never>((_, reject) => {
-          insertTimer = setTimeout(
-            () => reject(new Error(`DB insert timed out after ${WRITE_TIMEOUT_MS / 1000}s`)),
-            WRITE_TIMEOUT_MS,
-          );
-        }),
-      ]);
-    } catch (dbError) {
-      insertAll.catch(() => undefined);
-      console.error("[agent] INSERT INTO schedule failed", { child, events: saved.length, details: describeError(dbError) });
-      const timedOut = dbError instanceof Error && /timed out/.test(dbError.message);
-      return NextResponse.json(
-        {
-          success: false,
-          error: timedOut
-            ? "מסד הנתונים לא הגיב תוך 25 שניות, נסו שוב"
-            : `DB insert failed: ${describeError(dbError)}`,
-          draft,
-          assignee_options: roster.memberDisplayNames,
-          quick_replies: ["נסו שוב"],
-        },
-        { status: timedOut ? 504 : 500 },
-      );
-    } finally {
-      if (insertTimer) clearTimeout(insertTimer);
+    if (rowsToInsert.length) {
+      const insertAll = insertScheduleRows(rowsToInsert);
+      let insertTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          insertAll,
+          new Promise<never>((_, reject) => {
+            insertTimer = setTimeout(
+              () => reject(new Error(`DB insert timed out after ${WRITE_TIMEOUT_MS / 1000}s`)),
+              WRITE_TIMEOUT_MS,
+            );
+          }),
+        ]);
+      } catch (dbError) {
+        insertAll.catch(() => undefined);
+        console.error("[agent] INSERT INTO schedule failed", { child, events: saved.length, details: describeError(dbError) });
+        const timedOut = dbError instanceof Error && /timed out/.test(dbError.message);
+        return NextResponse.json(
+          {
+            success: false,
+            error: timedOut
+              ? "מסד הנתונים לא הגיב תוך 25 שניות, נסו שוב"
+              : `DB insert failed: ${describeError(dbError)}`,
+            draft,
+            assignee_options: roster.memberDisplayNames,
+            quick_replies: ["נסו שוב"],
+          },
+          { status: timedOut ? 504 : 500 },
+        );
+      } finally {
+        if (insertTimer) clearTimeout(insertTimer);
+      }
+    }
+
+    let linkedCopied = 0;
+    let linkedSkipped = false;
+    if (crossFamilyRequested && candidates.length > 0) {
+      const linkedClient = getLinkedPostgres();
+      if (!isLinkedFamilyConfigured() || !linkedClient) {
+        linkedSkipped = true;
+      } else {
+        try {
+          const remoteChild = crossFamily.remoteChildName;
+          const linkedExisting = uniqueDates.length
+            ? await withDbRetry(
+                () => linkedSql<ExistingRow>`
+                  SELECT title, "date"::text AS date, metadata
+                  FROM schedule
+                  WHERE "date"::text = ANY(${uniqueDates})
+                `,
+              )
+            : { rows: [] as ExistingRow[] };
+          const sameRemoteAssignee = (rawChild: string) =>
+            rawChild.trim() === remoteChild || rawChild.toLowerCase().includes(remoteChild.toLowerCase());
+          const linkedRows: typeof rowsToInsert = [];
+          for (const candidate of candidates) {
+            if (isDuplicateScheduleEvent(linkedExisting.rows, candidate, sameRemoteAssignee)) continue;
+            const queued = linkedRows.some(
+              (row) =>
+                row.date === candidate.date &&
+                similarEventTitles(row.title, candidate.title) &&
+                String((row.metadata as { time?: string }).time ?? "") === candidate.time,
+            );
+            if (queued) continue;
+            linkedRows.push({
+              id: newScheduleEventId(),
+              title: candidate.title,
+              date: candidate.date,
+              metadata: { ...candidate.metadata, child: remoteChild, userId: "cross-family" },
+            });
+          }
+          if (linkedRows.length) {
+            await insertScheduleRows(linkedRows, linkedClient);
+            linkedCopied = linkedRows.length;
+          }
+        } catch (linkedError) {
+          console.error("[agent] linked-family insert failed", describeError(linkedError));
+          linkedSkipped = true;
+        }
+      }
+    }
+
+    if (saved.length === 0 && linkedCopied === 0) {
+      return NextResponse.json({
+        success: true,
+        message: linkedSkipped
+          ? "המשחקים האלה כבר מופיעים בלו״ז המקומי. ההעתקה ללו״ז החברים דורשת LINKED_FAMILY_DATABASE_URL."
+          : "המשחקים האלה כבר מופיעים בלו״ז באותו יום ושעה — לא נוספה כפילות.",
+        events: [],
+        draft: emptyDraft(),
+      });
     }
 
     // Learning + push run after the response is sent, so they never delay (or time out) the save.
@@ -1167,6 +1234,7 @@ export async function POST(request: NextRequest) {
           );
         }
       }
+      if (!saved.length) return;
       try {
         await sendPushToAll(
           {
@@ -1190,9 +1258,19 @@ export async function POST(request: NextRequest) {
       .slice(0, draft.events.length)
       .map((s) => `• ${s.title} — ${s.date.split("-").reverse().join("-")} ב-${s.time}`)
       .join("\n");
-    const successMessage = `נרשמו ${saved.length} אירועים עבור ${kidsLabel}${
-      childFromMemory ? " (שובץ אוטומטית לפי למידה מאושרת)" : ""
-    }:\n${lines}`;
+    const linkedNote = crossFamilyRequested
+      ? linkedCopied > 0
+        ? ` הועתקו גם ל${crossFamily.remoteChildName} בלו״ז החברים (${linkedCopied}).`
+        : linkedSkipped
+          ? " השיבוץ המקומי נשמר; ההעתקה ללו״ז החברים דורשת LINKED_FAMILY_DATABASE_URL."
+          : " האירועים כבר קיימים אצל אריאל — לא נוספה כפילות."
+      : "";
+    const localLine = saved.length
+      ? `נרשמו ${saved.length} אירועים עבור ${kidsLabel}${
+          childFromMemory ? " (שובץ אוטומטית לפי למידה מאושרת)" : ""
+        }`
+      : "האירועים כבר קיימים בלו״ז המקומי";
+    const successMessage = `${localLine}${linkedNote}${lines ? `:\n${lines}` : "."}`;
 
     // Remember this request so any device with an empty local chat can show the recent history.
     // A request that needed follow-up answers is stored as one prompt (all user turns since the last save).

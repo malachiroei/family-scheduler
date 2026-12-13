@@ -1,4 +1,5 @@
 import postgres, { type SerializableParameter } from "postgres";
+import { getLinkedFamilyDatabaseUrl } from "@/app/lib/crossFamily";
 import {
   redactDatabaseUrl,
   resolveDatabaseUrlFromEnv,
@@ -23,8 +24,45 @@ export const SCHEDULE_TABLE_NAME = "schedule" as const;
 type PgRow = Record<string, unknown>;
 
 type PgClient = ReturnType<typeof postgres>;
-const globalForPg = globalThis as unknown as { __familySchedulerPg?: PgClient };
+const globalForPg = globalThis as unknown as {
+  __familySchedulerPg?: PgClient;
+  __familySchedulerLinkedPg?: PgClient;
+};
 let pg: PgClient | null = globalForPg.__familySchedulerPg ?? null;
+let linkedPg: PgClient | null = globalForPg.__familySchedulerLinkedPg ?? null;
+
+function createPostgresClient(url: string, label: string): PgClient {
+  let connectionUrl = url;
+  let needsSsl = true;
+  try {
+    const parsed = new URL(url);
+    needsSsl = !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname);
+    console.log(`[db] ${label} host:`, parsed.host, "port:", parsed.port || "5432");
+    console.log(`[db] ${label} url:`, redactDatabaseUrl(url));
+    if (needsSsl && !parsed.searchParams.has("sslmode")) {
+      parsed.searchParams.set("sslmode", "require");
+      connectionUrl = parsed.toString();
+    }
+  } catch {
+    console.log(`[db] ${label} (unparseable URL)`);
+  }
+  connectionUrl = toTransactionPoolerUrl(connectionUrl);
+  let loggedPort = "6543";
+  try {
+    loggedPort = new URL(connectionUrl).port || "5432";
+  } catch {
+    // ignore
+  }
+  console.log(`[db] ${label} pooled port:`, loggedPort);
+  return postgres(connectionUrl, {
+    max: 1,
+    idle_timeout: 10,
+    connect_timeout: 4,
+    prepare: false,
+    connection: { statement_timeout: 5000 },
+    ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+}
 
 function getPostgres() {
   const { url, source } = resolveDatabaseUrl();
@@ -32,51 +70,41 @@ function getPostgres() {
     return null;
   }
   if (!pg) {
-    let connectionUrl = url;
-    let needsSsl = true;
-    try {
-      const parsed = new URL(url);
-      needsSsl = !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname);
-      console.log(`[db] env=${source}`);
-      console.log("[db] Attempting connection to host:", parsed.host, "port:", parsed.port || "5432");
-      console.log("[db] url:", redactDatabaseUrl(url));
-      if (needsSsl && !parsed.searchParams.has("sslmode")) {
-        parsed.searchParams.set("sslmode", "require");
-        connectionUrl = parsed.toString();
-      }
-    } catch {
-      console.log(`[db] env=${source} (unparseable URL)`);
-    }
-    connectionUrl = toTransactionPoolerUrl(connectionUrl);
-    let loggedPort = "6543";
-    try {
-      loggedPort = new URL(connectionUrl).port || "5432";
-    } catch {
-      // ignore
-    }
-    console.log("[db] pooled port:", loggedPort);
-    pg = postgres(connectionUrl, {
-      // Transaction pooler (port 6543). One client per serverless instance.
-      max: 1,
-      idle_timeout: 10,
-      connect_timeout: 4,
-      prepare: false,
-      connection: { statement_timeout: 5000 },
-      ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
-    });
+    console.log(`[db] env=${source}`);
+    pg = createPostgresClient(url, "primary");
     globalForPg.__familySchedulerPg = pg;
   }
   return pg;
 }
 
-export function sql<T extends PgRow = PgRow>(
-  strings: TemplateStringsArray,
-  ...values: SerializableParameter[]
-): Promise<{ rows: T[]; rowCount: number }> {
-  const client = getPostgres();
-  if (!client) {
-    return Promise.reject(new Error("Missing database configuration"));
+export function getLinkedPostgres(): PgClient | null {
+  const url = getLinkedFamilyDatabaseUrl();
+  if (!url) return null;
+  const primary = resolveDatabaseUrl().url;
+  if (primary && toTransactionPoolerUrl(url) === toTransactionPoolerUrl(primary)) {
+    console.warn("[db] LINKED_FAMILY_DATABASE_URL matches the primary DB; skipping linked writes");
+    return null;
   }
+  if (!linkedPg) {
+    linkedPg = createPostgresClient(url, "linked-family");
+    globalForPg.__familySchedulerLinkedPg = linkedPg;
+  }
+  return linkedPg;
+}
+
+export function isLinkedFamilyConfigured(): boolean {
+  const url = getLinkedFamilyDatabaseUrl();
+  if (!url) return false;
+  const primary = resolveDatabaseUrl().url;
+  if (primary && toTransactionPoolerUrl(url) === toTransactionPoolerUrl(primary)) return false;
+  return true;
+}
+
+function runSql<T extends PgRow>(
+  client: PgClient,
+  strings: TemplateStringsArray,
+  values: SerializableParameter[],
+): Promise<{ rows: T[]; rowCount: number }> {
   // Supavisor ignores statement_timeout as a startup parameter (it stays at 2 minutes).
   // Set it inside the transaction so a stuck query releases the single pooled connection.
   return client.begin(async (tx) => {
@@ -91,6 +119,28 @@ export function sql<T extends PgRow = PgRow>(
       throw error;
     },
   );
+}
+
+export function sql<T extends PgRow = PgRow>(
+  strings: TemplateStringsArray,
+  ...values: SerializableParameter[]
+): Promise<{ rows: T[]; rowCount: number }> {
+  const client = getPostgres();
+  if (!client) {
+    return Promise.reject(new Error("Missing database configuration"));
+  }
+  return runSql<T>(client, strings, values);
+}
+
+export function linkedSql<T extends PgRow = PgRow>(
+  strings: TemplateStringsArray,
+  ...values: SerializableParameter[]
+): Promise<{ rows: T[]; rowCount: number }> {
+  const client = getLinkedPostgres();
+  if (!client) {
+    return Promise.reject(new Error("Missing LINKED_FAMILY_DATABASE_URL"));
+  }
+  return runSql<T>(client, strings, values);
 }
 
 function logDbError(error: unknown) {
@@ -212,17 +262,18 @@ const assertUuidIds = (ids: string[]) => {
 
 export async function insertScheduleRows(
   rows: Array<{ id: string; title: string; date: string; metadata: unknown }>,
+  client?: PgClient | null,
 ): Promise<number> {
   if (!rows.length) return 0;
   const ids = rows.map((row) => row.id);
   assertUuidIds(ids);
-  const client = getPostgres();
-  if (!client) {
+  const db = client ?? getPostgres();
+  if (!db) {
     throw new Error("Missing database configuration");
   }
   return withDbRetry(async () => {
     try {
-      const count = await client.begin(async (tx) => {
+      const count = await db.begin(async (tx) => {
         await tx`SELECT set_config('statement_timeout', '25000', true)`;
         const titles = rows.map((row) => row.title);
         const dates = rows.map((row) => row.date);
@@ -238,6 +289,43 @@ export async function insertScheduleRows(
             ${dates}::date[],
             ${metas}::text[]
           ) AS x(id, title, date, metadata)
+        `;
+        return result.count;
+      });
+      return count;
+    } catch (error) {
+      logDbError(error);
+      throw error;
+    }
+  });
+}
+
+export async function updateScheduleRows(
+  rows: Array<{ id: string; date: string; metadata: unknown }>,
+  client?: PgClient | null,
+): Promise<number> {
+  if (!rows.length) return 0;
+  const ids = rows.map((row) => row.id);
+  assertUuidIds(ids);
+  const db = client ?? getPostgres();
+  if (!db) {
+    throw new Error("Missing database configuration");
+  }
+  return withDbRetry(async () => {
+    try {
+      const count = await db.begin(async (tx) => {
+        await tx`SELECT set_config('statement_timeout', '25000', true)`;
+        const dates = rows.map((row) => row.date);
+        const metas = rows.map((row) => JSON.stringify(row.metadata ?? {}));
+        const result = await tx`
+          UPDATE schedule AS s
+          SET "date" = x.date::date, metadata = x.metadata::jsonb
+          FROM unnest(
+            ${ids}::uuid[],
+            ${dates}::date[],
+            ${metas}::text[]
+          ) AS x(id, date, metadata)
+          WHERE s.id::text = x.id::text
         `;
         return result.count;
       });

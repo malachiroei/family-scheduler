@@ -2072,6 +2072,8 @@ export default function FamilyScheduler() {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestStatus, setPushTestStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [ibasketballSyncBusy, setIbasketballSyncBusy] = useState(false);
+  const [ibasketballSyncStatus, setIbasketballSyncStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [exportImageBusy, setExportImageBusy] = useState(false);
   const [presenceBusy, setPresenceBusy] = useState(false);
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
@@ -3695,6 +3697,36 @@ export default function FamilyScheduler() {
       }
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const syncIbasketballGames = async () => {
+    if (ibasketballSyncBusy) return;
+    setIbasketballSyncBusy(true);
+    setIbasketballSyncStatus(null);
+    try {
+      const response = await fetch(toApiUrl('/api/sync-ibasketball'), { method: 'POST' });
+      const payload = (await response.json().catch(() => ({}))) as {
+        success?: boolean;
+        added?: number;
+        updated?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.error || payload.message || 'סנכרון האיגוד נכשל');
+      }
+      const text =
+        payload.message ||
+        `נוספו ${payload.added ?? 0} משחקים, עודכנו ${payload.updated ?? 0}.`;
+      setIbasketballSyncStatus({ kind: 'success', text });
+      setSuccessMessage(text);
+      await refetchEventsFromDatabase(weekStart);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : 'סנכרון האיגוד נכשל';
+      setIbasketballSyncStatus({ kind: 'error', text });
+    } finally {
+      setIbasketballSyncBusy(false);
     }
   };
 
@@ -6082,6 +6114,32 @@ export default function FamilyScheduler() {
             >
               עריכת בני המשפחה
             </button>
+
+            {isOriginalHouseholdEnabled() && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => { void syncIbasketballGames(); }}
+                  disabled={ibasketballSyncBusy}
+                  className="w-full flex items-center justify-center gap-2 bg-orange-50 text-orange-800 border border-orange-200 font-bold px-4 py-2 rounded-lg hover:bg-orange-100 transition disabled:opacity-60"
+                >
+                  <RefreshCw size={18} className={ibasketballSyncBusy ? 'animate-spin' : ''} />
+                  {ibasketballSyncBusy ? 'מסנכרן משחקים...' : 'סנכרן משחקים מהאיגוד'}
+                </button>
+                {ibasketballSyncStatus && (
+                  <div
+                    role="status"
+                    className={`w-full rounded-lg border px-3 py-2 text-sm font-semibold ${
+                      ibasketballSyncStatus.kind === 'success'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}
+                  >
+                    {ibasketballSyncStatus.kind === 'success' ? '✅ ' : '⚠️ '}{ibasketballSyncStatus.text}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"

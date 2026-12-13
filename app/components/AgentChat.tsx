@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, ChevronDown, FileSpreadsheet, FileText, History, ImagePlus, RotateCcw, Send, Sparkles, Trash2, X } from "lucide-react";
 import { childDisplayNames as fallbackChildDisplayNames } from "@/app/lib/familyMembers";
+import { CROSS_FAMILY_ASSIGNEE_LABEL } from "@/app/lib/crossFamily";
 import { AGENT_EXAMPLE_PROMPTS } from "@/app/lib/agentExamples";
 import { createImageThumbnail, prepareAgentImage } from "@/app/lib/imageThumbnail";
 import { isPdfUpload } from "@/app/lib/monthlyCalendar";
@@ -83,8 +84,15 @@ const sameMessageList = (a: Msg[], b: Msg[]) =>
   a.length === b.length && a.every((m, i) => m === b[i] || (msgKey(m) === msgKey(b[i]) && m.source === b[i].source));
 
 /** "דנה", "דנה ויוסי" — a reply the agent understands as several owners. */
-const joinNamesHebrew = (names: string[]) =>
-  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ו${names[names.length - 1]}`;
+const joinNamesHebrew = (names: string[]): string => {
+  const combo = names.find((name) => name === CROSS_FAMILY_ASSIGNEE_LABEL || name.includes(" + "));
+  if (combo) {
+    const rest = names.filter((name) => name !== combo && name !== "רביד");
+    if (!rest.length) return combo;
+    return `${combo} ו${joinNamesHebrew(rest)}`;
+  }
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ו${names[names.length - 1]}`;
+};
 
 const fallbackExampleMessages = (): Msg[] =>
   AGENT_EXAMPLE_PROMPTS.map((content) => ({ role: "user", content, source: "example" }));

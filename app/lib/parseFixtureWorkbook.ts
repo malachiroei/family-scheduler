@@ -532,14 +532,18 @@ const gamesFromRaw = (raw: RawFixture[], team: string | null): FixtureGame[] => 
   return games;
 };
 
-export const parseFixtureWorkbook = (buffer: Buffer, fileName?: string): FixtureParseResult => {
+export const parseFixtureWorkbook = (
+  buffer: Buffer,
+  fileName?: string,
+  teamFilter?: string | null,
+): FixtureParseResult => {
   const sheets = sheetsFromWorkbook(buffer);
   const raw: RawFixture[] = [];
   for (const rows of sheets) {
     raw.push(...extractRawFixtures(rows));
   }
 
-  const team = detectMainTeam(raw, fileName);
+  const team = cellText(teamFilter) || detectMainTeam(raw, fileName);
   const games = gamesFromRaw(raw, team);
   const leagueCounts = new Map<string, number>();
   for (const game of games) {
