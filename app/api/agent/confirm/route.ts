@@ -18,6 +18,7 @@ import {
   rolloverIsoDate,
 } from "@/app/lib/agentDecision";
 import { describeSavedEvents, maybeSyncLinked, saveAgentEvents, type AgentDraftEvent } from "@/app/lib/agentSave";
+import { isLinkedFamilyConfigured, loadLinkedFamilyRoster, resolveLinkedChildKey } from "@/app/lib/linkedFamilySync";
 
 export const revalidate = 0;
 export const maxDuration = 30;
@@ -70,15 +71,36 @@ export async function POST(request: NextRequest) {
     const context = body.detected_context && typeof body.detected_context === "object"
       ? (body.detected_context as DetectedContext)
       : { sender_name: null, group_name: null, summary: null };
-    const linkedChild = str(body.linked_child, 80);
+    const requestedLinked = [
+      ...(Array.isArray(body.linked_children) ? body.linked_children : []),
+      body.linked_child,
+    ]
+      .map((value) => str(value, 80))
+      .filter((value): value is string => Boolean(value));
+    let linkedChildren: string[] = [];
+    if (syncLinked) {
+      if (!isLinkedFamilyConfigured()) {
+        return NextResponse.json({ success: false, error: "לוח החברים לא מוגדר" }, { status: 400 });
+      }
+      const linkedRoster = await loadLinkedFamilyRoster();
+      if (!linkedRoster) {
+        return NextResponse.json({ success: false, error: "לא נמצא רוסטר בלוח החברים" }, { status: 400 });
+      }
+      linkedChildren = [...new Set(
+        requestedLinked
+          .map((value) => resolveLinkedChildKey(linkedRoster, value) || linkedRoster.resolveMemberKey(value))
+          .filter((key): key is string => Boolean(key)),
+      )];
+      if (!linkedChildren.length) {
+        return NextResponse.json({ success: false, error: "צריך לבחור לפחות ילד אחד בלוח החברים" }, { status: 400 });
+      }
+    }
 
-    const { saved } = await saveAgentEvents({ events, children: uniqueChildren, roster });
-    const localLabel = roster.labelForMemberKey(uniqueChildren[0]) || uniqueChildren[0];
+    const { saved, updated } = await saveAgentEvents({ events, children: uniqueChildren, roster });
     const linkedNote = await maybeSyncLinked({
       enabled: syncLinked,
       events,
-      linkedChild,
-      localChildLabel: localLabel,
+      linkedChildren,
     });
 
     let remembered = false;
@@ -92,7 +114,8 @@ export async function POST(request: NextRequest) {
           children: uniqueChildren,
           default_type: events.find((event) => event.type)?.type ?? null,
           sync_to_linked: syncLinked,
-          linked_child: linkedChild,
+          linked_child: linkedChildren[0] ?? null,
+          linked_children: linkedChildren,
           note: str(context.summary, 160),
         });
         remembered = true;
@@ -101,6 +124,7 @@ export async function POST(request: NextRequest) {
 
     const message = `${describeSavedEvents({
       saved,
+      updated,
       children: uniqueChildren,
       roster,
       fromMemory: false,
@@ -109,25 +133,33 @@ export async function POST(request: NextRequest) {
 
     after(async () => {
       try {
-        if (saved.length) {
+        if (saved.length || updated.length) {
           await sendPushToAll({
-            title: saved.length > 1 ? "משימות חדשות נוספו" : "משימה חדשה נוספה",
-            body: `נוספו ${saved.length} משימות עבור ${joinHebrewNames(uniqueChildren.map((key) => roster.labelForMemberKey(key)))}`,
+            title: saved.length ? (saved.length > 1 ? "משימות חדשות נוספו" : "משימה חדשה נוספה") : "משימות עודכנו",
+            body: `${
+              saved.length && updated.length
+                ? `נוספו ${saved.length} ועודכנו ${updated.length}`
+                : updated.length
+                  ? `עודכנו ${updated.length}`
+                  : `נוספו ${saved.length}`
+            } משימות עבור ${joinHebrewNames(uniqueChildren.map((key) => roster.labelForMemberKey(key)))}`,
             url: "/",
-            category: sharedNotificationCategory(saved),
+            category: sharedNotificationCategory([...saved, ...updated]),
           });
         }
       } catch (error) {
         console.error("[agent/confirm] push failed", error);
       }
-      await recordAgentInteraction({ prompt: "אישור שיבוץ", reply: `✅ ${message}`, events: saved });
+      await recordAgentInteraction({ prompt: "אישור שיבוץ", reply: `✅ ${message}`, events: [...saved, ...updated] });
     });
 
     return NextResponse.json({
       success: true,
       status: "saved",
       message,
-      events: saved,
+      events: [...saved, ...updated],
+      added: saved.length,
+      updated: updated.length,
       remembered,
     });
   } catch (error) {

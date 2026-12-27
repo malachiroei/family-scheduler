@@ -1,7 +1,7 @@
-import { insertScheduleRows, newScheduleEventId, sql } from "@/app/lib/db";
+import { insertScheduleRows, newScheduleEventId, sql, updateScheduleRows } from "@/app/lib/db";
 import { buildMetadataFromIncoming } from "@/app/lib/scheduleTable";
 import { weekdayIndexUtc } from "@/app/lib/scheduleDate";
-import { isDuplicateScheduleEvent } from "@/app/lib/scheduleDedup";
+import { findSameChildDateTitle } from "@/app/lib/scheduleDedup";
 import type { FamilyRoster } from "@/app/lib/familyMembers";
 import { formatDisplayDate, joinHebrewNames, scheduleTypeFor, type AgentEventType } from "@/app/lib/agentDecision";
 import { isLinkedFamilyConfigured, syncEventsToLinkedFamily } from "@/app/lib/linkedFamilySync";
@@ -25,23 +25,38 @@ export type SavedAgentEvent = {
   type: string;
 };
 
+type ExistingScheduleRow = {
+  id?: string;
+  title?: string;
+  date?: string;
+  metadata?: Record<string, unknown>;
+};
+
+const eventNotes = (event: AgentDraftEvent) =>
+  [event.description, event.location ? `מיקום: ${event.location}` : null, event.end_time ? `עד ${event.end_time}` : null]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 240);
+
 export const saveAgentEvents = async (input: {
   events: AgentDraftEvent[];
   children: string[];
   roster: FamilyRoster;
   source?: string;
-}): Promise<{ saved: SavedAgentEvent[]; skipped: number }> => {
+}): Promise<{ saved: SavedAgentEvent[]; updated: SavedAgentEvent[] }> => {
   const saved: SavedAgentEvent[] = [];
-  let skipped = 0;
+  const updated: SavedAgentEvent[] = [];
   const dates = [...new Set(input.events.map((event) => event.date))];
   const existing = dates.length
-    ? await sql<{ title?: string; date?: string; metadata?: Record<string, unknown> }>`
-        SELECT title, "date"::text AS date, metadata
+    ? await sql<ExistingScheduleRow>`
+        SELECT id::text AS id, title, "date"::text AS date, metadata
         FROM schedule
         WHERE "date"::text = ANY(${dates})
       `
-    : { rows: [] as Array<{ title?: string; date?: string; metadata?: Record<string, unknown> }> };
+    : { rows: [] as ExistingScheduleRow[] };
   const rows: Array<{ id: string; title: string; date: string; metadata: ReturnType<typeof buildMetadataFromIncoming> }> = [];
+  const updates: Array<{ id: string; date: string; metadata: Record<string, unknown>; time: string }> = [];
+
   for (const child of input.children) {
     const childKeys = input.roster.getMemberKeysFromChildField(child);
     const sameAssignee = (rawChild: string) => {
@@ -52,14 +67,24 @@ export const saveAgentEvents = async (input: {
       const time = event.time || "08:00";
       const type = scheduleTypeFor(event.type, `${event.title} ${event.description ?? ""}`);
       const title = event.title.trim() || "אירוע";
-      if (isDuplicateScheduleEvent(existing.rows, { title, date: event.date, time }, sameAssignee)) {
-        skipped += 1;
+      const notes = eventNotes(event) || null;
+      const match = findSameChildDateTitle(existing.rows, { title, date: event.date }, sameAssignee);
+      if (match?.id) {
+        const previous = match.metadata && typeof match.metadata === "object" ? match.metadata : {};
+        const metadata = {
+          ...previous,
+          dayIndex: weekdayIndexUtc(event.date),
+          time,
+          child: String(previous.child ?? child),
+          type: String(previous.type ?? type),
+          eventDate: event.date,
+          notes,
+        };
+        updates.push({ id: match.id, date: event.date, metadata, time });
+        match.metadata = metadata;
+        updated.push({ id: match.id, title: String(match.title ?? title), date: event.date, time, child, type });
         continue;
       }
-      const notes = [event.description, event.location ? `מיקום: ${event.location}` : null, event.end_time ? `עד ${event.end_time}` : null]
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 240);
       const id = newScheduleEventId();
       const metadata = buildMetadataFromIncoming({
         dayIndex: weekdayIndexUtc(event.date),
@@ -77,40 +102,49 @@ export const saveAgentEvents = async (input: {
         notified: false,
         eventDate: event.date,
         source: input.source ?? "agent",
-        notes: notes || null,
+        notes,
       });
       rows.push({ id, title, date: event.date, metadata });
+      existing.rows.push({ id, title, date: event.date, metadata });
       saved.push({ id, title, date: event.date, time, child, type });
     }
   }
   if (rows.length) await insertScheduleRows(rows);
-  return { saved, skipped };
+  if (updates.length) await updateScheduleRows(updates);
+  return { saved, updated };
 };
 
 export const describeSavedEvents = (input: {
   saved: SavedAgentEvent[];
+  updated?: SavedAgentEvent[];
   children: string[];
   roster: FamilyRoster;
   fromMemory: boolean;
   linkedNote?: string | null;
 }) => {
+  const updated = input.updated ?? [];
   const names = joinHebrewNames(input.children.map((key) => input.roster.labelForMemberKey(key) || key));
-  const lines = input.saved
+  const lines = [...input.saved, ...updated]
     .map((event) => `• ${event.title} — ${formatDisplayDate(event.date)}${event.time ? ` ב-${event.time}` : ""} (${input.roster.labelForMemberKey(event.child) || event.child})`)
     .join("\n");
   const memory = input.fromMemory ? " לפי כלל זיכרון שמור." : ".";
   const linked = input.linkedNote ? `\n${input.linkedNote}` : "";
-  if (!input.saved.length) {
+  if (!input.saved.length && !updated.length) {
     return `האירועים האלה כבר מופיעים בלו״ז — לא נוספה כפילות${linked}`;
   }
-  return `נרשמו ${input.saved.length} אירועים עבור ${names}${memory}\n${lines}${linked}`;
+  const counts =
+    input.saved.length && updated.length
+      ? `נוספו ${input.saved.length} אירועים ועודכנו ${updated.length}`
+      : updated.length
+        ? `עודכנו ${updated.length} אירועים`
+        : `נוספו ${input.saved.length} אירועים`;
+  return `${counts} עבור ${names}${memory}\n${lines}${linked}`;
 };
 
 export const maybeSyncLinked = async (input: {
   enabled: boolean;
   events: AgentDraftEvent[];
-  linkedChild: string | null;
-  localChildLabel: string;
+  linkedChildren: string[];
 }) => {
   if (!input.enabled || !isLinkedFamilyConfigured()) return null;
   const result = await syncEventsToLinkedFamily({
@@ -119,13 +153,20 @@ export const maybeSyncLinked = async (input: {
       date: event.date,
       time: event.time || "08:00",
       type: scheduleTypeFor(event.type, event.title),
-      notes: event.description,
+      notes: eventNotes(event) || event.description,
+      location: event.location,
+      description: event.description,
     })),
-    linkedChild: input.linkedChild,
-    localChildLabel: input.localChildLabel,
+    linkedChildren: input.linkedChildren,
   });
   if (result.error) return `סנכרון ללוח החברים לא הושלם: ${result.error}`;
-  const who = result.childLabel ? ` עבור ${result.childLabel}` : "";
-  if (result.synced === 0 && result.skipped > 0) return `לוח החברים${who}: האירועים כבר היו שם.`;
-  return `סונכרן גם ללוח החברים${who} (${result.synced}).`;
+  const who = result.childLabels.length ? ` עבור ${joinHebrewNames(result.childLabels)}` : "";
+  if (result.synced === 0 && result.updated === 0) return `לוח החברים${who}: לא נשמר שינוי.`;
+  const counts =
+    result.synced && result.updated
+      ? `נוספו ${result.synced} ועודכנו ${result.updated}`
+      : result.updated
+        ? `עודכנו ${result.updated}`
+        : `נוספו ${result.synced}`;
+  return `סונכרן גם ללוח החברים${who}: ${counts}.`;
 };

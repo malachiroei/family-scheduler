@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS agent_rules (
   default_type TEXT,
   sync_to_linked BOOLEAN NOT NULL DEFAULT FALSE,
   linked_child TEXT,
+  linked_children JSONB NOT NULL DEFAULT '[]'::jsonb,
   note TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

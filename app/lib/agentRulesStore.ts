@@ -12,6 +12,7 @@ export type AgentRule = {
   default_type: string | null;
   sync_to_linked: boolean;
   linked_child: string | null;
+  linked_children: string[];
   note: string | null;
   created_at: string;
 };
@@ -61,6 +62,11 @@ const rowToRule = (row: Record<string, unknown>): AgentRule | null => {
     default_type: typeof row.default_type === "string" && row.default_type.trim() ? row.default_type.trim() : null,
     sync_to_linked: row.sync_to_linked === true || row.sync_to_linked === "t" || row.sync_to_linked === "true",
     linked_child: typeof row.linked_child === "string" && row.linked_child.trim() ? row.linked_child.trim() : null,
+    linked_children: (() => {
+      const parsed = parseChildren(row.linked_children);
+      if (parsed.length) return parsed;
+      return typeof row.linked_child === "string" && row.linked_child.trim() ? [row.linked_child.trim()] : [];
+    })(),
     note: typeof row.note === "string" && row.note.trim() ? row.note.trim() : null,
     created_at: row.created_at ? String(row.created_at) : new Date().toISOString(),
   };
@@ -77,9 +83,14 @@ export const ensureAgentRulesTable = async () => {
       default_type TEXT,
       sync_to_linked BOOLEAN NOT NULL DEFAULT FALSE,
       linked_child TEXT,
+      linked_children JSONB NOT NULL DEFAULT '[]'::jsonb,
       note TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `;
+  await sql`
+    ALTER TABLE agent_rules
+    ADD COLUMN IF NOT EXISTS linked_children JSONB NOT NULL DEFAULT '[]'::jsonb
   `;
   await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS agent_rules_match_uidx
@@ -92,7 +103,7 @@ export const loadAgentRules = async (): Promise<AgentRule[]> => {
   await ensureAgentRulesTable();
   const result = await sql`
     SELECT id::text AS id, match_type, match_value, children, default_type,
-           sync_to_linked, linked_child, note, created_at
+           sync_to_linked, linked_child, linked_children, note, created_at
     FROM agent_rules
     ORDER BY created_at DESC
   `;
@@ -112,11 +123,14 @@ export const upsertAgentRule = async (input: {
   default_type?: string | null;
   sync_to_linked?: boolean;
   linked_child?: string | null;
+  linked_children?: string[];
   note?: string | null;
 }): Promise<AgentRule> => {
   await ensureAgentRulesTable();
   const matchValue = input.match_value.trim();
   const children = [...new Set(input.children.map((child) => child.trim()).filter(Boolean))];
+  const linkedChildren = [...new Set((input.linked_children ?? []).map((child) => child.trim()).filter(Boolean))];
+  const linkedChild = linkedChildren[0] ?? (input.linked_child?.trim() || null);
   const existing = await sql`
     SELECT id::text AS id FROM agent_rules
     WHERE match_type = ${input.match_type} AND lower(match_value) = lower(${matchValue})
@@ -129,25 +143,27 @@ export const upsertAgentRule = async (input: {
           children = ${sqlJson(children)},
           default_type = COALESCE(${input.default_type ?? null}, default_type),
           sync_to_linked = ${Boolean(input.sync_to_linked)},
-          linked_child = COALESCE(${input.linked_child ?? null}, linked_child),
+          linked_child = ${linkedChild},
+          linked_children = ${sqlJson(linkedChildren)},
           note = COALESCE(${input.note ?? null}, note)
         WHERE id::text = ${existingId}
         RETURNING id::text AS id, match_type, match_value, children, default_type,
-                  sync_to_linked, linked_child, note, created_at
+                  sync_to_linked, linked_child, linked_children, note, created_at
       `
     : await sql`
-        INSERT INTO agent_rules (match_type, match_value, children, default_type, sync_to_linked, linked_child, note)
+        INSERT INTO agent_rules (match_type, match_value, children, default_type, sync_to_linked, linked_child, linked_children, note)
         VALUES (
           ${input.match_type},
           ${matchValue},
           ${sqlJson(children)},
           ${input.default_type ?? null},
           ${Boolean(input.sync_to_linked)},
-          ${input.linked_child ?? null},
+          ${linkedChild},
+          ${sqlJson(linkedChildren)},
           ${input.note ?? null}
         )
         RETURNING id::text AS id, match_type, match_value, children, default_type,
-                  sync_to_linked, linked_child, note, created_at
+                  sync_to_linked, linked_child, linked_children, note, created_at
       `;
   const rule = rowToRule((result.rows[0] ?? {}) as Record<string, unknown>);
   if (!rule) throw new Error("שמירת כלל הזיכרון נכשלה");

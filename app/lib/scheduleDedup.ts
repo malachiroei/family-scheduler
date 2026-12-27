@@ -1,9 +1,29 @@
 import { normalizeGridTime, similarEventTitles } from "./monthlyCalendar";
 
 export type DedupExistingRow = {
+  id?: string | null;
   title?: string | null;
   date?: string | null;
   metadata?: Record<string, unknown> | null;
+};
+
+export const scheduleDateOnly = (value: unknown) => String(value ?? "").slice(0, 10);
+
+/** Same assignee + same calendar date + similar title, regardless of start time. */
+export const findSameChildDateTitle = <T extends DedupExistingRow>(
+  existingRows: T[],
+  candidate: { title: string; date: string },
+  sameAssignee: (rawChild: string) => boolean,
+): T | null => {
+  const date = scheduleDateOnly(candidate.date);
+  return (
+    existingRows.find((row) => {
+      if (scheduleDateOnly(row.date) !== date) return false;
+      const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+      if (!sameAssignee(String(meta.child ?? meta.child_id ?? ""))) return false;
+      return similarEventTitles(String(row.title ?? ""), candidate.title);
+    }) ?? null
+  );
 };
 
 export type DedupCandidate = {

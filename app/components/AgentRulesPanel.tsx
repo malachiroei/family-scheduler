@@ -10,6 +10,8 @@ type RuleRow = {
   children_labels?: string[];
   children?: string[];
   sync_to_linked?: boolean;
+  linked_children?: string[];
+  linked_child?: string | null;
   note?: string | null;
 };
 
@@ -87,7 +89,13 @@ export default function AgentRulesPanel() {
                   </div>
                   <div className="text-[11px] text-slate-500">
                     {(rule.children_labels?.length ? rule.children_labels : rule.children ?? []).join(", ") || "ללא שיוך"}
-                    {rule.sync_to_linked ? " · מסונכרן ללוח החברים" : ""}
+                    {rule.sync_to_linked
+                      ? ` · מסונכרן ללוח החברים${
+                          (rule.linked_children?.length ? rule.linked_children : rule.linked_child ? [rule.linked_child] : []).length
+                            ? ` (${(rule.linked_children?.length ? rule.linked_children : [rule.linked_child]).filter(Boolean).join(", ")})`
+                            : ""
+                        }`
+                      : ""}
                   </div>
                 </div>
                 <button

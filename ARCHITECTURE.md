@@ -42,12 +42,14 @@ stores a tombstone row titled `__JOHNNY_SUPPRESSED__` so it stays hidden after r
    A rule with `sync_to_linked` also upserts into `LINKED_FAMILY_DATABASE_URL` when that URL is set.
 4. Otherwise the response is `status: "needs_confirmation"` and nothing is written yet.
 5. The chat card lets the user pick roster members, optionally remember the rule, and optionally sync.
-   `POST /api/agent/confirm` saves the events. Settings lists saved rules and can delete them.
+   When sync is checked, linked-board roster chips must be selected. `POST /api/agent/confirm` upserts
+   events on the main board and, if requested, on the linked board: same child + date + similar title
+   updates time/location/description in place. Settings lists saved rules and can delete them.
 
 ## Learning
 
 Table `agent_rules`: `match_type` (`sender|group|keyword|topic`), `match_value`, `children` (jsonb),
-`default_type`, `sync_to_linked`, `linked_child`, `note`, `created_at`.
+`default_type`, `sync_to_linked`, `linked_child`, `linked_children` (jsonb), `note`, `created_at`.
 A rule is saved only when the user checks "לזכור לפעם הבאה" on the confirmation card.
 
 ## Saturday rotation for Johnny

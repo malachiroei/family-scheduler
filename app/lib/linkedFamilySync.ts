@@ -4,6 +4,7 @@ import {
   isLinkedFamilyConfigured,
   linkedSql,
   newScheduleEventId,
+  updateScheduleRows,
 } from "@/app/lib/db";
 import {
   createFamilyRoster,
@@ -12,7 +13,7 @@ import {
   type StoredFamilyMember,
 } from "@/app/lib/familyMembers";
 import { weekdayIndexUtc } from "@/app/lib/scheduleDate";
-import { isDuplicateScheduleEvent } from "@/app/lib/scheduleDedup";
+import { findSameChildDateTitle } from "@/app/lib/scheduleDedup";
 import {
   expandChildAliases,
   mergeRosterIntoAliases,
@@ -63,17 +64,23 @@ export const loadLinkedFamilyRoster = async (): Promise<FamilyRoster | null> => 
   return null;
 };
 
-export const linkedChildLabel = async (): Promise<string | null> => {
+export const linkedRosterChips = async (): Promise<Array<{ key: string; name: string; role: string }>> => {
   const roster = await loadLinkedFamilyRoster();
-  if (!roster) return null;
-  const names = roster.childDisplayNames.length ? roster.childDisplayNames : roster.memberDisplayNames;
+  if (!roster) return [];
+  const members = roster.children.length ? roster.children : roster.members;
+  return members.map((member) => ({ key: member.key, name: member.name, role: member.role }));
+};
+
+export const linkedChildLabel = async (): Promise<string | null> => {
+  const chips = await linkedRosterChips();
+  const names = chips.map((chip) => chip.name);
   return names.length === 1 ? names[0] : names.slice(0, 3).join(", ") || null;
 };
 
 export const resolveLinkedChildKey = (
   linkedRoster: FamilyRoster,
   linkedChild: string | null | undefined,
-  localChildLabel: string,
+  localChildLabel = "",
 ): string | null => {
   const wanted = [linkedChild, localChildLabel].filter((value): value is string => Boolean(value && value.trim()));
   for (const value of wanted) {
@@ -94,7 +101,6 @@ export const resolveLinkedChildKey = (
     merged.aliases.some((alias) => member.key === alias || member.name === alias || member.aliases.includes(alias)),
   );
   if (hit) return hit.key;
-  if (linkedRoster.children.length === 1) return linkedRoster.children[0].key;
   return null;
 };
 
@@ -104,67 +110,109 @@ export type LinkedSyncEvent = {
   time: string;
   type: string;
   notes?: string | null;
+  location?: string | null;
+  description?: string | null;
 };
 
 export type LinkedSyncResult = {
   synced: number;
+  updated: number;
   skipped: number;
   childLabel: string | null;
+  childLabels: string[];
   error?: string;
 };
 
+type LinkedExistingRow = {
+  id?: string;
+  title?: string;
+  date?: string;
+  metadata?: Record<string, unknown>;
+};
+
+const linkedNotes = (event: LinkedSyncEvent) =>
+  [event.description ?? event.notes, event.location ? `מיקום: ${event.location}` : null]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 240) || event.notes || null;
+
 export const syncEventsToLinkedFamily = async (input: {
   events: LinkedSyncEvent[];
-  linkedChild: string | null;
-  localChildLabel: string;
+  linkedChildren?: string[];
+  linkedChild?: string | null;
+  localChildLabel?: string;
 }): Promise<LinkedSyncResult> => {
+  const empty = { synced: 0, updated: 0, skipped: 0, childLabel: null, childLabels: [] as string[] };
   if (!isLinkedFamilyConfigured()) {
-    return { synced: 0, skipped: 0, childLabel: null, error: "לוח החברים לא מוגדר" };
+    return { ...empty, error: "לוח החברים לא מוגדר" };
   }
   const client = getLinkedPostgres();
-  if (!client) return { synced: 0, skipped: 0, childLabel: null, error: "לוח החברים לא מוגדר" };
+  if (!client) return { ...empty, error: "לוח החברים לא מוגדר" };
   const roster = await loadLinkedFamilyRoster();
-  if (!roster) return { synced: 0, skipped: 0, childLabel: null, error: "לא נמצא רוסטר בלוח החברים" };
-  const childKey = resolveLinkedChildKey(roster, input.linkedChild, input.localChildLabel);
-  if (!childKey) {
-    return { synced: 0, skipped: 0, childLabel: null, error: "לא נמצא ילד תואם בלוח החברים" };
+  if (!roster) return { ...empty, error: "לא נמצא רוסטר בלוח החברים" };
+
+  const requested = [...new Set((input.linkedChildren ?? []).map((value) => value.trim()).filter(Boolean))];
+  if (!requested.length && input.linkedChild) requested.push(input.linkedChild);
+  const childKeys: string[] = [];
+  for (const value of requested) {
+    const key = resolveLinkedChildKey(roster, value, input.localChildLabel ?? "");
+    if (key && !childKeys.includes(key)) childKeys.push(key);
   }
-  const childLabel = roster.labelForMemberKey(childKey);
-  const aliases = mergeRosterIntoAliases(
-    expandChildAliases([childKey, childLabel, input.linkedChild, input.localChildLabel]),
-    roster.members.map((member) => ({
-      key: member.key,
-      name: member.name,
-      pushName: member.pushName,
-      aliases: member.aliases,
-    })),
-  ).aliases;
+  if (!childKeys.length && !requested.length && input.localChildLabel) {
+    const fallback = resolveLinkedChildKey(roster, null, input.localChildLabel);
+    if (fallback) childKeys.push(fallback);
+  }
+  if (!childKeys.length) {
+    return { ...empty, error: "צריך לבחור לפחות ילד אחד בלוח החברים" };
+  }
+
+  const childLabels = childKeys.map((key) => roster.labelForMemberKey(key) || key);
   const dates = [...new Set(input.events.map((event) => event.date))];
   const existing = dates.length
-    ? await linkedSql<{ title?: string; date?: string; metadata?: Record<string, unknown> }>`
-        SELECT title, "date"::text AS date, metadata
+    ? await linkedSql<LinkedExistingRow>`
+        SELECT id::text AS id, title, "date"::text AS date, metadata
         FROM schedule
         WHERE "date"::text = ANY(${dates})
       `
-    : { rows: [] as Array<{ title?: string; date?: string; metadata?: Record<string, unknown> }> };
+    : { rows: [] as LinkedExistingRow[] };
 
   const rows: Array<{ id: string; title: string; date: string; metadata: Record<string, unknown> }> = [];
-  let skipped = 0;
-  for (const event of input.events) {
-    const duplicate = isDuplicateScheduleEvent(
-      existing.rows,
-      { title: event.title, date: event.date, time: event.time },
-      (rawChild) => rowMatchesAssignees({ metadata: { child: rawChild } }, aliases),
-    );
-    if (duplicate) {
-      skipped += 1;
-      continue;
-    }
-    rows.push({
-      id: newScheduleEventId(),
-      title: event.title,
-      date: event.date,
-      metadata: {
+  const updates: Array<{ id: string; date: string; metadata: Record<string, unknown>; time: string }> = [];
+
+  for (const childKey of childKeys) {
+    const childLabel = roster.labelForMemberKey(childKey) || childKey;
+    const aliases = mergeRosterIntoAliases(
+      expandChildAliases([childKey, childLabel]),
+      roster.members.map((member) => ({
+        key: member.key,
+        name: member.name,
+        pushName: member.pushName,
+        aliases: member.aliases,
+      })),
+    ).aliases;
+    for (const event of input.events) {
+      const notes = linkedNotes(event);
+      const match = findSameChildDateTitle(
+        existing.rows,
+        { title: event.title, date: event.date },
+        (rawChild) => rowMatchesAssignees({ metadata: { child: rawChild } }, aliases),
+      );
+      if (match?.id) {
+        const previous = match.metadata && typeof match.metadata === "object" ? match.metadata : {};
+        const metadata = {
+          ...previous,
+          dayIndex: weekdayIndexUtc(event.date),
+          time: event.time,
+          child: String(previous.child ?? childKey),
+          eventDate: event.date,
+          notes,
+        };
+        updates.push({ id: match.id, date: event.date, metadata, time: event.time });
+        match.metadata = metadata;
+        continue;
+      }
+      const id = newScheduleEventId();
+      const metadata = {
         dayIndex: weekdayIndexUtc(event.date),
         time: event.time,
         child: childKey,
@@ -179,10 +227,20 @@ export const syncEventsToLinkedFamily = async (input: {
         notified: false,
         eventDate: event.date,
         source: "linked-agent",
-        notes: event.notes ?? null,
-      },
-    });
+        notes,
+      };
+      rows.push({ id, title: event.title, date: event.date, metadata });
+      existing.rows.push({ id, title: event.title, date: event.date, metadata });
+    }
   }
+
   if (rows.length) await insertScheduleRows(rows, client);
-  return { synced: rows.length, skipped, childLabel };
+  if (updates.length) await updateScheduleRows(updates, client);
+  return {
+    synced: rows.length,
+    updated: updates.length,
+    skipped: 0,
+    childLabel: childLabels[0] ?? null,
+    childLabels,
+  };
 };

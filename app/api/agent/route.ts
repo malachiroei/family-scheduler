@@ -69,7 +69,7 @@ import {
   explicitMembersInUserText,
   rolloverIsoDate,
 } from "@/app/lib/agentDecision";
-import { linkedChildLabel, syncEventsToLinkedFamily } from "@/app/lib/linkedFamilySync";
+import { linkedChildLabel, linkedRosterChips, syncEventsToLinkedFamily } from "@/app/lib/linkedFamilySync";
 
 export const revalidate = 0;
 export const maxDuration = 30;
@@ -1125,6 +1125,7 @@ export async function POST(request: NextRequest) {
             roster: roster.members.map((member) => ({ key: member.key, name: member.name, role: member.role })),
             linked_sync_available: linkedAvailable,
             linked_child_label: linkedAvailable ? await linkedChildLabel() : null,
+            linked_roster: linkedAvailable ? await linkedRosterChips() : [],
             draft,
           });
         }
@@ -1301,6 +1302,11 @@ export async function POST(request: NextRequest) {
     if (matchedRule?.sync_to_linked && !crossFamilyRequested && candidates.length > 0) {
       try {
         const localLabel = roster.labelForMemberKey(kids[0]) || kids[0];
+        const linkedChildren = matchedRule.linked_children.length
+          ? matchedRule.linked_children
+          : matchedRule.linked_child
+            ? [matchedRule.linked_child]
+            : [];
         const linked = await syncEventsToLinkedFamily({
           events: candidates.map((candidate) => ({
             title: candidate.title,
@@ -1309,12 +1315,21 @@ export async function POST(request: NextRequest) {
             type: candidate.type,
             notes: typeof candidate.metadata.notes === "string" ? candidate.metadata.notes : null,
           })),
+          linkedChildren,
           linkedChild: matchedRule.linked_child,
-          localChildLabel: localLabel,
+          localChildLabel: linkedChildren.length ? undefined : localLabel,
         });
         if (linked.error) ruleLinkedNote = ` סנכרון ללוח החברים לא הושלם: ${linked.error}.`;
-        else if (linked.synced === 0 && linked.skipped > 0) ruleLinkedNote = " לוח החברים: האירועים כבר היו שם.";
-        else ruleLinkedNote = ` סונכרן גם ללוח החברים${linked.childLabel ? ` (${linked.childLabel})` : ""} (${linked.synced}).`;
+        else {
+          const who = linked.childLabels.length ? ` (${linked.childLabels.join(", ")})` : "";
+          const counts =
+            linked.synced && linked.updated
+              ? `נוספו ${linked.synced} ועודכנו ${linked.updated}`
+              : linked.updated
+                ? `עודכנו ${linked.updated}`
+                : `נוספו ${linked.synced}`;
+          ruleLinkedNote = ` סונכרן גם ללוח החברים${who}: ${counts}.`;
+        }
       } catch (linkedError) {
         console.error("[agent] rule linked sync failed", describeError(linkedError));
         ruleLinkedNote = " סנכרון ללוח החברים לא הושלם.";

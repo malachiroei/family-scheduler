@@ -224,6 +224,7 @@ type PendingConfirmation = {
   roster: RosterChip[];
   linked_sync_available: boolean;
   linked_child_label: string | null;
+  linked_roster: RosterChip[];
 };
 
 type AgentResponse = {
@@ -244,6 +245,7 @@ type AgentResponse = {
   roster?: RosterChip[];
   linked_sync_available?: boolean;
   linked_child_label?: string | null;
+  linked_roster?: RosterChip[];
   needs_confirmation?: boolean;
 };
 
@@ -283,6 +285,7 @@ export default function AgentChat({
   const [pendingChildren, setPendingChildren] = useState<string[]>([]);
   const [rememberRule, setRememberRule] = useState(true);
   const [syncLinked, setSyncLinked] = useState(false);
+  const [pendingLinkedChildren, setPendingLinkedChildren] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [clearPick, setClearPick] = useState(false);
@@ -582,6 +585,8 @@ export default function AgentChat({
     setSelectedAssignees([]);
     setPending(null);
     setPendingChildren([]);
+    setPendingLinkedChildren([]);
+    setSyncLinked(false);
     // Quick replies stay visible until the server answers (and come back if the request fails),
     // so the question never loses its buttons.
     setBusy(true);
@@ -615,6 +620,8 @@ export default function AgentChat({
         setSelectedAssignees([]);
         setPending(null);
         setPendingChildren([]);
+        setPendingLinkedChildren([]);
+        setSyncLinked(false);
         addMessage({
           role: "assistant",
           content: `✅ ${data.message}`,
@@ -634,8 +641,10 @@ export default function AgentChat({
           roster: Array.isArray(data.roster) ? data.roster : [],
           linked_sync_available: Boolean(data.linked_sync_available),
           linked_child_label: data.linked_child_label ?? null,
+          linked_roster: Array.isArray(data.linked_roster) ? data.linked_roster : [],
         });
         setPendingChildren([]);
+        setPendingLinkedChildren([]);
         setRememberRule(Boolean(data.suggested_rule));
         setSyncLinked(false);
         setQuickReplies([]);
@@ -672,6 +681,7 @@ export default function AgentChat({
 
   const confirmPending = async () => {
     if (!pending || pendingChildren.length === 0 || busy) return;
+    if (syncLinked && pendingLinkedChildren.length === 0) return;
     setBusy(true);
     try {
       const res = await fetch("/api/agent/confirm", {
@@ -682,6 +692,7 @@ export default function AgentChat({
           children: pendingChildren,
           remember: rememberRule && Boolean(pending.suggested_rule),
           sync_to_linked: syncLinked,
+          linked_children: syncLinked ? pendingLinkedChildren : [],
           suggested_rule: pending.suggested_rule,
           detected_context: pending.detected_context,
         }),
@@ -697,6 +708,8 @@ export default function AgentChat({
       }
       setPending(null);
       setPendingChildren([]);
+      setPendingLinkedChildren([]);
+      setSyncLinked(false);
       setDraft(null);
       addMessage({
         role: "assistant",
@@ -1037,13 +1050,51 @@ export default function AgentChat({
               ) : null}
               {pending.linked_sync_available ? (
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                  <input type="checkbox" checked={syncLinked} onChange={(event) => setSyncLinked(event.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={syncLinked}
+                    onChange={(event) => {
+                      setSyncLinked(event.target.checked);
+                      if (!event.target.checked) setPendingLinkedChildren([]);
+                    }}
+                  />
                   לסנכרן גם ללוח החברים{pending.linked_child_label ? ` (${pending.linked_child_label})` : ""}
                 </label>
               ) : null}
+              {pending.linked_sync_available && syncLinked ? (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-600">למי בלוח החברים?</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {pending.linked_roster.map((member) => {
+                      const selected = pendingLinkedChildren.includes(member.key);
+                      return (
+                        <button
+                          key={`linked-${member.key}`}
+                          type="button"
+                          disabled={busy}
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setPendingLinkedChildren((prev) =>
+                              prev.includes(member.key) ? prev.filter((key) => key !== member.key) : [...prev, member.key],
+                            )
+                          }
+                          className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                            selected ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-200 bg-white text-emerald-800"
+                          }`}
+                        >
+                          {member.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {pending.linked_roster.length === 0 ? (
+                    <p className="text-[11px] font-semibold text-rose-700">לא נמצאו ילדים בלוח החברים.</p>
+                  ) : null}
+                </div>
+              ) : null}
               <button
                 type="button"
-                disabled={busy || pendingChildren.length === 0}
+                disabled={busy || pendingChildren.length === 0 || (syncLinked && pendingLinkedChildren.length === 0)}
                 onClick={() => void confirmPending()}
                 className="w-full rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
