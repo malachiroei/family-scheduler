@@ -55,6 +55,21 @@ import {
   similarEventTitles,
 } from "@/app/lib/monthlyCalendar";
 import { applyGeminiKeyToProcessEnv, resolveGeminiApiKey, resolveOpenAIApiKey } from "@/app/lib/llmKeys";
+import {
+  confidentRuleMatch,
+  loadAgentRules,
+  matchAgentRules,
+  resolveRuleChildren,
+  rulesForPrompt,
+  suggestRuleFromContext,
+  type AgentRule,
+} from "@/app/lib/agentRulesStore";
+import {
+  defaultTimeForEvent,
+  explicitMembersInUserText,
+  rolloverIsoDate,
+} from "@/app/lib/agentDecision";
+import { linkedChildLabel, syncEventsToLinkedFamily } from "@/app/lib/linkedFamilySync";
 
 export const revalidate = 0;
 export const maxDuration = 30;
@@ -178,9 +193,16 @@ const sanitizeEvent = (raw: unknown, todayIso = israelNow().iso): DraftEvent => 
   const notes = mergeEventNotes(str(o.notes, 240), location, shuttle);
   const classified = title ? classifyMonthlyActivity(title, notes) : "other";
   const type = normalizeType(o.type) ?? (classified === "other" ? null : classified);
+  const date = rolloverIsoDate(normalizeDate(o.date, todayIso) ?? o.date, todayIso) ?? normalizeDate(o.date, todayIso);
+  const time = defaultTimeForEvent(
+    normalizeTime(o.time ?? o.start_time ?? o.startTime),
+    title ?? "",
+    notes ?? "",
+    type,
+  );
   return {
-    date: normalizeDate(o.date, todayIso),
-    time: normalizeTime(o.time ?? o.start_time ?? o.startTime),
+    date,
+    time,
     title,
     type,
     keyword: str(o.keyword ?? o.category, 40),
@@ -359,15 +381,16 @@ const matchPatterns = (patterns: Pattern[], sender: string | null, haystacks: Ar
 // Number of recent conversation turns included in the model prompt (keep in sync with the client).
 const MAX_CONTEXT_TURNS = 10;
 
-const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: Pattern[], roster: FamilyRoster) => {
+const buildPrompt = (
+  text: string,
+  draft: Draft,
+  history: ChatTurn[],
+  patterns: Pattern[],
+  roster: FamilyRoster,
+  rules: AgentRule[] = [],
+) => {
   const now = israelNow();
-  const learned = patterns.length
-    ? patterns
-        .filter((p) => p.keyword !== SOURCE_WILDCARD)
-        .slice(0, 40)
-        .map((p) => `"${p.keyword}"${p.sender_or_group ? ` מ-"${p.sender_or_group}"` : ""} => ${childLabel(roster, p.child_name) || p.child_name}`)
-        .join("; ") || "אין"
-    : "אין";
+  const learned = JSON.stringify(rulesForPrompt(rules, roster));
   const hist = history.slice(-MAX_CONTEXT_TURNS).map((h) => `${h.role === "user" ? "משתמש" : "סוכן"}: ${h.content}`).join("\n");
   return `אתה סוכן לו"ז משפחתי. חלץ את כל האירועים מהקלט (טקסט ו/או צילום מסך / PDF, לרוב הודעת וואטסאפ או לוח חודשי) ומזג עם הטיוטה הקיימת.
 היום: ${now.iso} (${now.weekday}), אזור זמן Asia/Jerusalem.
@@ -404,7 +427,9 @@ const buildPrompt = (text: string, draft: Draft, history: ChatTurn[], patterns: 
 - חלץ את כל התאים המלאים בחודש, לא רק השבוע הנוכחי. אל תמזג כמה ימים לאירוע אחד.
 - פלט קומפקטי: JSON בלבד, בלי markdown. ללוח חודשי transcript=null. כל אירוע רק date,time,end_time,title,type,notes.
 
-דפוסים שנלמדו (לידיעתך בלבד): ${learned}
+רוסטר המשפחה (שמות ומפתחות): ${roster.members.map((member) => `${member.key}=${member.name}`).join(", ")}.
+כללי זיכרון שמורים (אל תשייך ילד רק כי שם השולח מכיל שם מהרוסטר; השרת מחליט לפי הכללים): ${learned}
+טקסט מפורש של המשתמש גובר על ניחוש מהתמונה או מה-PDF. אירוע הערכה / מבחן / בוחן / עבודת הגשה בלי שעה יכול להישאר בלי שעה. אל תנחש child_name משם שולח כמו "עמית גובני".
 טיוטה נוכחית: ${JSON.stringify(draft)}
 ${hist ? `היסטוריית שיחה:\n${hist}\n` : ""}קלט חדש מהמשתמש: ${text || "(ללא טקסט — ראה תמונה)"}
 
@@ -667,6 +692,17 @@ const enrichGenericTitles = (draft: Draft, text: string) => {
   );
 };
 
+const WEEKDAY_SENDER_RE = /^(?:יום(?:\s+(?:ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת))?|שבוע)$/;
+
+const confirmationQuestion = (draft: Draft, roster: FamilyRoster) => {
+  const dated = draft.events.filter((event) => event.date);
+  const count = dated.length;
+  const summary = count === 1 ? "זיהיתי אירוע אחד." : `זיהיתי ${count} אירועים.`;
+  const sender = draft.sender_or_group?.trim() ?? "";
+  const from = sender && !WEEKDAY_SENDER_RE.test(sender) ? ` (${sender})` : "";
+  return `${summary}${from} עבור מי לשבץ? אפשר לבחור יותר מאדם אחד.`;
+};
+
 const buildQuestion = (draft: Draft, missing: string[], suggestedChild: Child | null, roster: FamilyRoster) => {
   const complete = draft.events.filter((e) => e.date && e.time);
   if (missing.length === 1 && missing[0] === "child_name") {
@@ -735,6 +771,12 @@ export async function POST(request: NextRequest) {
     }
     const roster = await loadFamilyRoster();
     const previousDraft = sanitizeDraft(body.draft, roster);
+    let agentRules: Awaited<ReturnType<typeof loadAgentRules>> = [];
+    try {
+      agentRules = await loadAgentRules();
+    } catch (error) {
+      console.error("[agent] loadAgentRules failed", error);
+    }
     const senderEndpoint = typeof body.senderSubscriptionEndpoint === "string" ? body.senderSubscriptionEndpoint : "";
 
     if (!text && !imageBase64 && !fileBase64) {
@@ -760,12 +802,11 @@ export async function POST(request: NextRequest) {
       roster.resolveMemberKey(crossFamily.localChildName) ||
       (roster.memberKeys.includes(crossFamily.localChildKey) ? crossFamily.localChildKey : null);
     const mentionedKids: Child[] = (() => {
-      const base =
-        spreadsheetUploaded || text.length > 100
-          ? []
-          : /(^|\s)(כולם|כל המשפחה|כל בני המשפחה)(\s|$|[.,!])/.test(text)
-            ? [...roster.memberKeys]
-            : roster.findMembersMentionedInText(text).map((member) => member.key);
+      const base = spreadsheetUploaded
+        ? []
+        : /(^|\s)(כולם|כל המשפחה|כל בני המשפחה)(\s|$|[.,!])/.test(text)
+          ? [...roster.memberKeys]
+          : explicitMembersInUserText(text, roster);
       if (!crossFamilyRequested || !crossFamilyLocalChild) return base;
       return [crossFamilyLocalChild, ...base.filter((key) => key !== crossFamilyLocalChild)];
     })();
@@ -904,7 +945,7 @@ export async function POST(request: NextRequest) {
       let weekly = image ? null : readHeaderSchedule([text]);
       if (!weekly) {
         try {
-          const prompt = buildPrompt(text, previousDraft, history, patterns, roster);
+          const prompt = buildPrompt(text, previousDraft, history, patterns, roster, agentRules);
           const read = await runModel(prompt, image);
           modelRaw = read.raw;
           modelParsed = read.parsed;
@@ -941,16 +982,15 @@ export async function POST(request: NextRequest) {
             : "Schedule parse returned no events",
         );
         console.error("Agent schedule parse error:", err);
-        return NextResponse.json({ success: false, error: describeError(err) }, { status: 500 });
+        return NextResponse.json({ success: false, error: describeError(err) }, { status: 422 });
       }
 
       const fromModel = sanitizeDraft(parsedRecord, roster);
-      // Never infer an owner from a greeting/acknowledgement ("היי רועי", "רועי רשמתי", "תודה רועי").
-      // For screenshots the model may set child_name from a name written on the card.
+      // Never infer an owner from a greeting, a screenshot, or a sender name that merely contains a roster name.
       const verifiedModelChild =
-        fromModel.child_name && !vision && !isExplicitOwnerMention(text, fromModel.child_name, roster)
-          ? null
-          : fromModel.child_name;
+        fromModel.child_name && isExplicitOwnerMention(text, fromModel.child_name, roster)
+          ? fromModel.child_name
+          : null;
       const fromComplete = fromModel.events.filter((event) => event.date && event.time).length;
       const prevComplete = previousDraft.events.filter((event) => event.date && event.time).length;
       const mergedEvents =
@@ -995,49 +1035,100 @@ export async function POST(request: NextRequest) {
       draft.child_name = null;
     }
 
-    // Child not stated by the user -> consult learned memory (keyword/source).
-    // A generic keyword alone never causes a silent save: only a pattern with auto_assign=true
-    // (3+ confirmations for this exact source+child) does. Otherwise it becomes a question.
+    // Saved agent_rules and an unambiguous name in the user's own text may save immediately.
+    // Legacy learned patterns never auto-assign, and a roster name inside a sender is not a rule.
     let suggestedChild: Child | null = null;
     let childFromMemory = false;
-    if (!draft.child_name && !mustAsk) {
-      const hay = [text, draft.league ?? null, draft.team ?? null, ...draft.events.flatMap((e) => [e.keyword, e.title])];
-      const matches = matchPatterns(patterns, draft.sender_or_group, hay);
-      const autoKids = [...new Set(matches.filter((p) => p.auto_assign).map((p) => normalizeChild(p.child_name, roster)))].filter(
-        (c): c is Child => c !== null,
-      );
-      if (autoKids.length === 1) {
-        draft.child_name = autoKids[0];
-        childFromMemory = true;
-      } else if (matches.length > 0) {
-        suggestedChild = normalizeChild(matches[0].child_name, roster); // highest confirmations
-      }
-    }
-
-    if (draft.import_kind === "fixtures" && !draft.child_name && !suggestedChild && roster.children.length === 1) {
-      suggestedChild = roster.children[0].key;
-    }
+    let matchedRule: AgentRule | null = null;
+    let ruleChildren: Child[] | null = null;
 
     if (draft.import_kind === "fixtures" && draft.needs_confirm) {
-      const confirming =
-        Boolean(replyChild) ||
-        Boolean(multiKids) ||
-        (CONFIRM_YES_RE.test(text) && Boolean(draft.child_name || suggestedChild));
+      const confirming = Boolean(replyChild) || Boolean(multiKids) || crossFamilyRequested;
       if (confirming) {
-        if (!draft.child_name && suggestedChild) draft.child_name = suggestedChild;
+        if (!draft.child_name && (replyChild || multiKids?.[0])) draft.child_name = replyChild ?? multiKids?.[0] ?? null;
         draft.needs_confirm = false;
-      } else if (draft.child_name) {
-        suggestedChild = draft.child_name;
       }
+    }
+
+    draft.events = draft.events.map((event) => ({
+      ...event,
+      date: event.date ? rolloverIsoDate(event.date) ?? event.date : event.date,
+      time: defaultTimeForEvent(event.time, event.title ?? "", event.notes ?? "", event.type),
+    }));
+
+    const explicitChildren = text ? explicitMembersInUserText(text, roster) : [];
+    const ruleContext = {
+      sender_name: draft.sender_or_group,
+      group_name: draft.sender_or_group,
+      summary: draft.events.map((event) => event.title).filter(Boolean).join(" ") || null,
+    };
+    const ruleHaystack = [text, draft.sender_or_group, draft.league, draft.team, ...draft.events.flatMap((event) => [event.title, event.keyword, event.notes])]
+      .filter(Boolean)
+      .join(" ");
+    const confidentRule = confidentRuleMatch(matchAgentRules(agentRules, ruleContext, ruleHaystack, roster));
+    const userNamedChildren =
+      Boolean(replyChild) || Boolean(multiKids) || explicitChildren.length > 0 || crossFamilyRequested;
+
+    if (userNamedChildren) {
+      if (explicitChildren.length === 1 && !draft.child_name) draft.child_name = explicitChildren[0];
+      if (multiKids) draft.child_name = multiKids[0];
+      if (replyChild) draft.child_name = replyChild;
+      draft.needs_confirm = false;
+    } else if (confidentRule) {
+      matchedRule = confidentRule.rule;
+      ruleChildren = confidentRule.children;
+      draft.child_name = confidentRule.children[0];
+      childFromMemory = true;
+      draft.needs_confirm = false;
+      if (matchedRule.default_type) {
+        draft.events = draft.events.map((event) => ({
+          ...event,
+          type: event.type ?? (matchedRule?.default_type === "training" ? "sport" : matchedRule?.default_type === "exam" ? "lesson" : matchedRule?.default_type === "game" ? "game" : event.type),
+        }));
+      }
+    } else {
+      draft.child_name = null;
+      draft.needs_confirm = true;
     }
 
     const missing: string[] = [];
     if (draft.events.length === 0) missing.push("events");
     if (draft.events.some((e) => !e.date)) missing.push("date");
-    if (draft.events.some((e) => !e.time)) missing.push("time");
     if (!draft.child_name || draft.needs_confirm) missing.push("child_name");
 
     if (missing.length > 0) {
+      if (missing.includes("child_name") && draft.events.length > 0 && !missing.includes("events") && !missing.includes("date")) {
+        const pendingEvents = draft.events
+          .filter((event) => event.date)
+          .map((event) => ({
+            title: event.title || event.keyword || "אירוע",
+            date: event.date as string,
+            time: event.time,
+            end_time: null,
+            location: null,
+            type: event.type,
+            description: event.notes ?? null,
+          }));
+        if (pendingEvents.length) {
+          const linkedAvailable = isLinkedFamilyConfigured();
+          return NextResponse.json({
+            success: false,
+            status: "needs_confirmation",
+            needs_confirmation: true,
+            question_he: confirmationQuestion(draft, roster),
+            question: confirmationQuestion(draft, roster),
+            events: pendingEvents,
+            detected_context: ruleContext,
+            children: [],
+            matched_rule_id: null,
+            suggested_rule: suggestRuleFromContext(ruleContext, ruleHaystack),
+            roster: roster.members.map((member) => ({ key: member.key, name: member.name, role: member.role })),
+            linked_sync_available: linkedAvailable,
+            linked_child_label: linkedAvailable ? await linkedChildLabel() : null,
+            draft,
+          });
+        }
+      }
       const confirmOnly = missing.length === 1 && missing[0] === "child_name" && suggestedChild;
       const askingOwner = missing.includes("child_name");
       const isFixtures = draft.import_kind === "fixtures";
@@ -1083,7 +1174,11 @@ export async function POST(request: NextRequest) {
     const child = draft.child_name as Child;
     const saved: Array<{ id: string; title: string; date: string; time: string; child: Child; type: EventType }> = [];
     const rowsToInsert: Array<{ id: string; title: string; date: string; metadata: ReturnType<typeof buildMetadataFromIncoming> }> = [];
-    const kids: Child[] = multiKids ?? [child];
+    const kids: Child[] =
+      multiKids ??
+      (explicitChildren.length > 1 ? explicitChildren : null) ??
+      (ruleChildren && ruleChildren.length ? ruleChildren : null) ??
+      [child];
     type ExistingRow = { title?: string; date?: string; metadata?: Record<string, unknown> };
     const candidates: Array<{
       title: string;
@@ -1095,7 +1190,7 @@ export async function POST(request: NextRequest) {
     }> = [];
     for (const kid of kids) for (const e of draft.events) {
       const date = e.date as string;
-      const time = e.time as string;
+      const time = e.time || "08:00";
       const type: EventType = e.type ?? (roster.isParentMemberKey(kid) ? "other" : "sport");
       const title = e.title ?? e.keyword ?? TYPE_LABEL[type];
       candidates.push({
@@ -1202,6 +1297,29 @@ export async function POST(request: NextRequest) {
 
     let linkedCopied = 0;
     let linkedSkipped = false;
+    let ruleLinkedNote = "";
+    if (matchedRule?.sync_to_linked && !crossFamilyRequested && candidates.length > 0) {
+      try {
+        const localLabel = roster.labelForMemberKey(kids[0]) || kids[0];
+        const linked = await syncEventsToLinkedFamily({
+          events: candidates.map((candidate) => ({
+            title: candidate.title,
+            date: candidate.date,
+            time: candidate.time,
+            type: candidate.type,
+            notes: typeof candidate.metadata.notes === "string" ? candidate.metadata.notes : null,
+          })),
+          linkedChild: matchedRule.linked_child,
+          localChildLabel: localLabel,
+        });
+        if (linked.error) ruleLinkedNote = ` סנכרון ללוח החברים לא הושלם: ${linked.error}.`;
+        else if (linked.synced === 0 && linked.skipped > 0) ruleLinkedNote = " לוח החברים: האירועים כבר היו שם.";
+        else ruleLinkedNote = ` סונכרן גם ללוח החברים${linked.childLabel ? ` (${linked.childLabel})` : ""} (${linked.synced}).`;
+      } catch (linkedError) {
+        console.error("[agent] rule linked sync failed", describeError(linkedError));
+        ruleLinkedNote = " סנכרון ללוח החברים לא הושלם.";
+      }
+    }
     if (crossFamilyRequested && candidates.length > 0) {
       const linkedClient = getLinkedPostgres();
       if (!isLinkedFamilyConfigured() || !linkedClient) {
@@ -1299,18 +1417,18 @@ export async function POST(request: NextRequest) {
     // One line per distinct event (not per owner).
     const lines = saved
       .slice(0, draft.events.length)
-      .map((s) => `• ${s.title} — ${s.date.split("-").reverse().join("-")} ב-${s.time}`)
+      .map((s) => `• ${s.title} — ${s.date.split("-").reverse().join("/")} ב-${s.time}`)
       .join("\n");
-    const linkedNote = crossFamilyRequested
+    const linkedNote = ruleLinkedNote || (crossFamilyRequested
       ? linkedCopied > 0
         ? ` הועתקו גם ל${crossFamily.remoteChildName} בלו״ז החברים (${linkedCopied}).`
         : linkedSkipped
           ? " השיבוץ המקומי נשמר; ההעתקה ללו״ז החברים דורשת LINKED_FAMILY_DATABASE_URL."
           : " האירועים כבר קיימים אצל אריאל — לא נוספה כפילות."
-      : "";
+      : "");
     const localLine = saved.length
       ? `נרשמו ${saved.length} אירועים עבור ${kidsLabel}${
-          childFromMemory ? " (שובץ אוטומטית לפי למידה מאושרת)" : ""
+          childFromMemory ? " לפי כלל זיכרון שמור" : ""
         }`
       : "האירועים כבר קיימים בלו״ז המקומי";
     const successMessage = `${localLine}${linkedNote}${lines ? `:\n${lines}` : "."}`;

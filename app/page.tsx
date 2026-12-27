@@ -4,6 +4,7 @@ import Image from 'next/image';
 import { Dog, Dumbbell, Music, GraduationCap, Trophy, Printer, MessageCircle, ChevronRight, ChevronLeft, X, Plus, CalendarDays, Settings, RefreshCw, Video, ClipboardList, Trash2, Share2, Pencil, Upload, ExternalLink } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import AgentChat from '@/app/components/AgentChat';
+import AgentRulesPanel from '@/app/components/AgentRulesPanel';
 import NotificationLevelPicker from '@/app/components/NotificationLevelPicker';
 import FamilyRosterEditor from '@/app/components/FamilyRosterEditor';
 import AppBrandingEditor, { AppIconView } from '@/app/components/AppBrandingEditor';
@@ -6110,6 +6111,8 @@ export default function FamilyScheduler() {
             </div>
 
             <AppBrandingEditor value={branding} onSaved={saveAppBrandingFromUi} />
+
+            <AgentRulesPanel />
 
             <button
               type="button"

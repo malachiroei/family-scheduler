@@ -202,17 +202,49 @@ const fileToBase64 = (file: File) =>
     r.readAsDataURL(file);
   });
 
+type RosterChip = { key: string; name: string; role?: string };
+
+type PendingEvent = {
+  title: string;
+  date: string;
+  time: string | null;
+  end_time?: string | null;
+  location?: string | null;
+  type?: string | null;
+  description?: string | null;
+};
+
+type SuggestedRule = { match_type: string; match_value: string; label_he: string };
+
+type PendingConfirmation = {
+  events: PendingEvent[];
+  question: string;
+  suggested_rule: SuggestedRule | null;
+  detected_context: { sender_name: string | null; group_name: string | null; summary: string | null } | null;
+  roster: RosterChip[];
+  linked_sync_available: boolean;
+  linked_child_label: string | null;
+};
+
 type AgentResponse = {
   success?: boolean;
+  status?: string;
   message?: string;
   error?: string;
   question?: string;
+  question_he?: string;
   missing_fields?: unknown;
   quick_replies?: string[];
   /** Individual people the owner question can be answered with (several may be chosen). */
   assignee_options?: string[];
   draft?: Draft;
-  events?: AgentSavedEvent[];
+  events?: AgentSavedEvent[] | PendingEvent[];
+  suggested_rule?: SuggestedRule | null;
+  detected_context?: PendingConfirmation["detected_context"];
+  roster?: RosterChip[];
+  linked_sync_available?: boolean;
+  linked_child_label?: string | null;
+  needs_confirmation?: boolean;
 };
 
 export type AgentSavedEvent = {
@@ -247,6 +279,10 @@ export default function AgentChat({
   // Who the agent is asking to assign to: several can be toggled, then confirmed in one reply.
   const [assigneeOptions, setAssigneeOptions] = useState<string[]>([]);
   const [selectedAssignees, setSelectedAssignees] = useState<string[]>([]);
+  const [pending, setPending] = useState<PendingConfirmation | null>(null);
+  const [pendingChildren, setPendingChildren] = useState<string[]>([]);
+  const [rememberRule, setRememberRule] = useState(true);
+  const [syncLinked, setSyncLinked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [clearPick, setClearPick] = useState(false);
@@ -544,6 +580,8 @@ export default function AgentChat({
     setPdf(null);
     setHistoryOpen(false);
     setSelectedAssignees([]);
+    setPending(null);
+    setPendingChildren([]);
     // Quick replies stay visible until the server answers (and come back if the request fails),
     // so the question never loses its buttons.
     setBusy(true);
@@ -575,15 +613,35 @@ export default function AgentChat({
         setQuickReplies([]);
         setAssigneeOptions([]);
         setSelectedAssignees([]);
+        setPending(null);
+        setPendingChildren([]);
         addMessage({
           role: "assistant",
           content: `✅ ${data.message}`,
-          actions: Array.isArray(data.events) ? data.events : undefined,
+          actions: Array.isArray(data.events) ? (data.events as AgentSavedEvent[]) : undefined,
         });
         setDraft(null);
         pendingVisionRef.current = null;
-        onSaved?.(Array.isArray(data.events) ? data.events : []);
+        onSaved?.(Array.isArray(data.events) ? (data.events as AgentSavedEvent[]) : []);
         return;
+      } else if (data?.status === "needs_confirmation" || data?.needs_confirmation) {
+        const events = Array.isArray(data.events) ? (data.events as PendingEvent[]) : [];
+        setPending({
+          events,
+          question: data.question_he || data.question || "למי לשבץ?",
+          suggested_rule: data.suggested_rule ?? null,
+          detected_context: data.detected_context ?? null,
+          roster: Array.isArray(data.roster) ? data.roster : [],
+          linked_sync_available: Boolean(data.linked_sync_available),
+          linked_child_label: data.linked_child_label ?? null,
+        });
+        setPendingChildren([]);
+        setRememberRule(Boolean(data.suggested_rule));
+        setSyncLinked(false);
+        setQuickReplies([]);
+        setAssigneeOptions([]);
+        setDraft(data.draft ?? null);
+        addMessage({ role: "assistant", content: data.question_he || data.question || "צריך אישור לפני שמירה." });
       } else if (Array.isArray(data?.missing_fields) && data.missing_fields.length > 0) {
         setDraft(data.draft ?? null);
         setQuickReplies(Array.isArray(data.quick_replies) ? data.quick_replies : []);
@@ -605,6 +663,51 @@ export default function AgentChat({
       addMessage({
         role: "assistant",
         content: `⚠️ שגיאת רשת: ${e instanceof Error ? e.message : String(e)}`,
+        isError: true,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmPending = async () => {
+    if (!pending || pendingChildren.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/agent/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          events: pending.events,
+          children: pendingChildren,
+          remember: rememberRule && Boolean(pending.suggested_rule),
+          sync_to_linked: syncLinked,
+          suggested_rule: pending.suggested_rule,
+          detected_context: pending.detected_context,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as AgentResponse;
+      if (!res.ok || !data.success) {
+        addMessage({
+          role: "assistant",
+          content: `⚠️ ${data.error || "השמירה נכשלה"}`,
+          isError: true,
+        });
+        return;
+      }
+      setPending(null);
+      setPendingChildren([]);
+      setDraft(null);
+      addMessage({
+        role: "assistant",
+        content: `✅ ${data.message}`,
+        actions: Array.isArray(data.events) ? (data.events as AgentSavedEvent[]) : undefined,
+      });
+      onSaved?.(Array.isArray(data.events) ? (data.events as AgentSavedEvent[]) : []);
+    } catch (error) {
+      addMessage({
+        role: "assistant",
+        content: `⚠️ שגיאת רשת: ${error instanceof Error ? error.message : String(error)}`,
         isError: true,
       });
     } finally {
@@ -884,6 +987,68 @@ export default function AgentChat({
                   {name}
                 </button>
               ))}
+            </div>
+          )}
+          {pending && (
+            <div className="border-t border-indigo-100 bg-indigo-50/70 px-3 py-2 space-y-2">
+              <div className="text-[11px] font-semibold text-indigo-900">{pending.question}</div>
+              <ul className="max-h-24 space-y-0.5 overflow-y-auto text-xs text-slate-700">
+                {pending.events.map((event, index) => {
+                  const date = /^\d{4}-\d{2}-\d{2}$/.test(event.date)
+                    ? event.date.split("-").reverse().join("/")
+                    : event.date || "בלי תאריך";
+                  return (
+                    <li key={`${event.title}-${event.date}-${index}`}>
+                      {event.title} · {date}
+                      {event.time ? ` · ${event.time}` : ""}
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="flex flex-wrap gap-1.5">
+                {(pending.roster.length ? pending.roster : CHILD_BUTTONS.map((name) => ({ key: name, name }))).map((member) => {
+                  const selected = pendingChildren.includes(member.key);
+                  return (
+                    <button
+                      key={`pending-${member.key}`}
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setPendingChildren((prev) =>
+                          prev.includes(member.key) ? prev.filter((key) => key !== member.key) : [...prev, member.key],
+                        )
+                      }
+                      className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                        selected ? "border-indigo-600 bg-indigo-600 text-white" : "border-indigo-200 bg-white text-indigo-800"
+                      }`}
+                    >
+                      {member.name}
+                    </button>
+                  );
+                })}
+              </div>
+              {pending.suggested_rule ? (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input type="checkbox" checked={rememberRule} onChange={(event) => setRememberRule(event.target.checked)} />
+                  לזכור לפעם הבאה
+                  <span className="font-normal text-slate-500">({pending.suggested_rule.label_he})</span>
+                </label>
+              ) : null}
+              {pending.linked_sync_available ? (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input type="checkbox" checked={syncLinked} onChange={(event) => setSyncLinked(event.target.checked)} />
+                  לסנכרן גם ללוח החברים{pending.linked_child_label ? ` (${pending.linked_child_label})` : ""}
+                </label>
+              ) : null}
+              <button
+                type="button"
+                disabled={busy || pendingChildren.length === 0}
+                onClick={() => void confirmPending()}
+                className="w-full rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                אשר ושמור
+              </button>
             </div>
           )}
           {assigneeOptions.length > 0 && (

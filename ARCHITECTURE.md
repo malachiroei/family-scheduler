@@ -11,7 +11,8 @@ Connection is resolved in `app/lib/db.ts` (first non-empty of `SUPABASE_POSTGRES
 | Table | Purpose |
 |---|---|
 | `schedule` | All events/tasks. Columns: `id TEXT PK`, `title TEXT`, `"date" TEXT` (`YYYY-MM-DD`), `metadata JSONB`. |
-| `family_learned_patterns` | Agent memory (see "Learning"). |
+| `agent_rules` | Agent memory rules: sender/group/keyword/topic → roster children. |
+| `family_learned_patterns` | Legacy agent memory. New confirmations are stored in `agent_rules`. |
 | push tables (`app/lib/push.ts`) | Web-push subscriptions and user identity, created on demand. |
 
 `schedule.metadata` (typed in `app/lib/scheduleTable.ts`): `dayIndex` (0=Sun..6=Sat), `time` (`HH:mm`), `child`
@@ -34,27 +35,20 @@ stores a tombstone row titled `__JOHNNY_SUPPRESSED__` so it stays hidden after r
 
 ## Agent data flow (`POST /api/agent`)
 
-1. Client (`AgentChat`) sends `{ text, imageBase64?, history, draft }`. `draft` is the server's last partial result.
-2. Short replies to a pending question ("עמית", "כן, עבור רביד", bare "כן") are resolved locally with no LLM call.
-   Otherwise the prompt (today's date, learned patterns, draft, history) goes to OpenAI if `OPENAI_API_KEY` is set,
-   else Gemini (`gemini-2.5-flash`, fallback `gemini-2.0-flash`). Output is JSON:
-   `{ sender_or_group, child_name, events: [{ date, time, title, type, keyword }] }`. A screenshot can yield many events.
-3. The server merges with the draft and decides the child (see below).
-4. Missing data -> `{ success: false, missing_fields, question, draft, quick_replies }`. Missing only the child
-   produces one question for the whole batch, with buttons.
-5. Complete -> inserts every event into `schedule`, sends one push, learns, returns `{ success: true, message, events }`.
+1. Client (`AgentChat`) sends text, a screenshot, a PDF, or a spreadsheet, plus recent history.
+2. The server loads `family_roster` and `agent_rules`, and asks the model for events plus sender/group context.
+   Today's date is Asia/Jerusalem. A roster name inside a longer sender name is not an assignment.
+3. If the user named roster members unambiguously, or one saved rule matches, events are written immediately.
+   A rule with `sync_to_linked` also upserts into `LINKED_FAMILY_DATABASE_URL` when that URL is set.
+4. Otherwise the response is `status: "needs_confirmation"` and nothing is written yet.
+5. The chat card lets the user pick roster members, optionally remember the rule, and optionally sync.
+   `POST /api/agent/confirm` saves the events. Settings lists saved rules and can delete them.
 
 ## Learning
 
-Table `family_learned_patterns`, unique on `(keyword, sender_or_group, child_name)`:
-`confirmations_count`, `auto_assign`, `hits`, `event_type`, `updated_at`. `keyword = '*'` is a source-level row
-("anything from this group").
-
-- Every saved batch counts as one confirmation for each event keyword/title and for the source `*` row.
-- Matching uses keyword AND the same `sender_or_group`.
-- A match only **suggests** a child ("לשבץ עבור רביד?" with buttons). Silent assignment happens only when
-  `auto_assign = true`, which is set at 3 confirmations for one known source and child (never for an empty source).
-- A child named explicitly in the input is trusted and saved directly.
+Table `agent_rules`: `match_type` (`sender|group|keyword|topic`), `match_value`, `children` (jsonb),
+`default_type`, `sync_to_linked`, `linked_child`, `note`, `created_at`.
+A rule is saved only when the user checks "לזכור לפעם הבאה" on the confirmation card.
 
 ## Saturday rotation for Johnny
 
