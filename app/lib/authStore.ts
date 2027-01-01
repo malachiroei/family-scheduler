@@ -267,6 +267,7 @@ export const registerWithInvite = async (input: {
   const codeHash = await sha256Hex(input.code.trim());
   const passwordHash = await hashPassword(input.password);
   const email = input.email.trim().toLowerCase();
+  const displayName = (input.displayName ?? "").trim() || email.split("@")[0] || email;
 
   try {
     return await withDbTransaction(async (tx) => {
@@ -282,7 +283,7 @@ export const registerWithInvite = async (input: {
 
       const inserted = await tx`
         INSERT INTO family_users (email, password_hash, role, display_name)
-        VALUES (${email}, ${passwordHash}, 'member', ${input.displayName ?? null})
+        VALUES (${email}, ${passwordHash}, 'member', ${displayName})
         RETURNING id::text AS id, email, role, display_name
       `;
       const user = asUser(inserted[0] as Record<string, unknown> | undefined);

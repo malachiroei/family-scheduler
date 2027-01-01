@@ -28,7 +28,8 @@ export async function POST(request: NextRequest) {
   const code = typeof body.code === "string" ? body.code.trim() : "";
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : null;
+  const providedName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+  const displayName = providedName || email.split("@")[0] || email;
 
   if (!code || !email.includes("@") || password.length < 8) {
     return NextResponse.json({ error: "Invite, email, and password are required", code: "INVALID_INPUT" }, { status: 400 });

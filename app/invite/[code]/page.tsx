@@ -19,14 +19,14 @@ export default function InvitePage({ params }: { params: Promise<{ code: string 
 
   if (open === false) {
     return (
-      <main className="min-h-screen bg-slate-50 flex items-center justify-center p-4" dir="rtl">
+      <main className="min-h-screen bg-slate-50 flex items-center justify-center px-4 pb-6 pt-[max(1.5rem,env(safe-area-inset-top))] [color-scheme:light]" dir="rtl">
         <p className="text-slate-700 font-bold">{GONE_MESSAGE}</p>
       </main>
     );
   }
 
   if (open === null) {
-    return <main className="min-h-screen bg-slate-50" />;
+    return <main className="min-h-screen bg-slate-50 pt-[max(1.5rem,env(safe-area-inset-top))]" />;
   }
 
   return (
@@ -34,11 +34,12 @@ export default function InvitePage({ params }: { params: Promise<{ code: string 
       title="הצטרפות למשפחה"
       subtitle="החשבון נוצר רק עם קישור הזמנה מהמנהל. הקישור תקף לשימוש אחד."
       submitLabel="יצירת חשבון"
-      onSubmit={async ({ email, password, displayName }) => {
+      showDisplayName={false}
+      onSubmit={async ({ email, password }) => {
         const res = await fetch("/api/auth/invite", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, email, password, displayName }),
+          body: JSON.stringify({ code, email, password }),
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (res.status === 410 || res.status === 400) {

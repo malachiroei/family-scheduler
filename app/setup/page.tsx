@@ -19,7 +19,7 @@ export default function SetupPage() {
           <input
             value={token}
             onChange={(event) => setToken(event.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 [color-scheme:light]"
             required
           />
         </label>

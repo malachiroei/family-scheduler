@@ -2986,6 +2986,18 @@ export default function FamilyScheduler() {
     setShowPushIdentityPrompt(true);
   };
 
+  const switchDeviceUser = () => {
+    try {
+      localStorage.removeItem(PUSH_USER_STORAGE_KEY);
+    } catch {
+      // no-op
+    }
+    setPushUserName('');
+    setHasConfirmedPushIdentitySelection(false);
+    setShowSettingsModal(false);
+    setShowPushIdentityPrompt(true);
+  };
+
   const savePushSubscriptionProfile = async (serialized: PushSubscriptionJSON) => {
     const selectedUserName = typeof pushUserName === 'string' ? pushUserName.trim() : '';
     if (!selectedUserName) {
@@ -5660,6 +5672,15 @@ export default function FamilyScheduler() {
             >
               <ClipboardList size={17} />
             </button>
+            <button
+              type="button"
+              onClick={switchDeviceUser}
+              className="max-w-[9.5rem] truncate rounded-full border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              aria-label="החלף משתמש במכשיר זה"
+              title="החלף משתמש במכשיר זה"
+            >
+              {pushProfileLabel || 'בחרו משתמש'}
+            </button>
           </div>
           {(Object.keys(roster.baseChildrenConfig) as BaseChildKey[]).map((childKey) => {
             const config = memberVisual(childKey);
@@ -6114,6 +6135,14 @@ export default function FamilyScheduler() {
             <AppBrandingEditor value={branding} onSaved={saveAppBrandingFromUi} />
 
             <AccessSettingsPanel />
+
+            <button
+              type="button"
+              onClick={switchDeviceUser}
+              className="w-full flex items-center justify-center gap-2 bg-white border border-slate-300 text-slate-800 font-bold px-4 py-2 rounded-lg hover:bg-slate-50 transition"
+            >
+              החלף משתמש במכשיר זה
+            </button>
 
             <AgentRulesPanel />
 
