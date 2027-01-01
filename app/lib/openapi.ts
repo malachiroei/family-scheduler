@@ -1,9 +1,17 @@
+const scope = (required: "read" | "write" | "admin") => ({
+  "x-required-scope": required,
+  description: `Required scope: ${required}`,
+});
+
+const forbidden = { description: "Insufficient scope", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } };
+
 export const openApiDocument = {
   openapi: "3.0.3",
   info: {
-    title: "Family Scheduler Tasks API",
-    version: "1.0.0",
-    description: "Authenticated API for the Muse assistant. Dates use Asia/Jerusalem.",
+    title: "Family Scheduler API",
+    version: "2.0.0",
+    description:
+      "Authenticated API for the Muse assistant. Dates use Asia/Jerusalem. Scopes: read, write (includes read), admin (includes write). Insufficient scope returns 403 with code INSUFFICIENT_SCOPE. API key management stays in the settings UI.",
   },
   servers: [{ url: "/" }],
   components: {
@@ -15,7 +23,7 @@ export const openApiDocument = {
       Task: {
         type: "object",
         properties: {
-          id: { type: "string", format: "uuid" },
+          id: { type: "string" },
           title: { type: "string" },
           date: { type: "string", example: "2027-01-10" },
           start: { type: "string", example: "2027-01-10T16:30:00+02:00" },
@@ -34,11 +42,29 @@ export const openApiDocument = {
           timezone: { type: "string", example: "Asia/Jerusalem" },
         },
       },
+      FamilyMember: {
+        type: "object",
+        properties: {
+          id: { type: "string", example: "amit" },
+          name: { type: "string", example: "עמית" },
+          color: { type: "string", example: "#0E9594" },
+        },
+      },
+      CombinedAssignee: {
+        type: "object",
+        properties: {
+          id: { type: "string", example: "amit_alin" },
+          label: { type: "string", example: "עמית ואלין" },
+          colors: { type: "array", items: { type: "string" } },
+          color: { type: "string", example: "linear-gradient(90deg, #0E9594 50%, #7C3AED 50%)" },
+        },
+      },
       Error: {
         type: "object",
         properties: {
           error: { type: "string" },
-          code: { type: "string", example: "UNAUTHORIZED" },
+          code: { type: "string", example: "INSUFFICIENT_SCOPE" },
+          required: { type: "string", example: "admin" },
         },
       },
     },
@@ -48,6 +74,7 @@ export const openApiDocument = {
     "/api/tasks": {
       get: {
         summary: "List tasks. With from/to, recurring series expand into dated occurrences.",
+        ...scope("read"),
         parameters: [
           { name: "from", in: "query", schema: { type: "string", format: "date" } },
           { name: "to", in: "query", schema: { type: "string", format: "date" } },
@@ -55,18 +82,74 @@ export const openApiDocument = {
           { name: "when", in: "query", schema: { type: "string", enum: ["future", "past", "all"] } },
           { name: "recurring", in: "query", schema: { type: "boolean" } },
         ],
-        responses: { "200": { description: "Task list" }, "401": { description: "Unauthorized" } },
+        responses: { "200": { description: "Task list" }, "401": { description: "Unauthorized" }, "403": forbidden },
       },
       post: {
-        summary: "Create a task",
+        summary: "Create a one-off task or a recurring series",
+        ...scope("write"),
         parameters: [{ name: "Idempotency-Key", in: "header", schema: { type: "string" } }],
-        responses: { "201": { description: "Created" }, "401": { description: "Unauthorized" }, "403": { description: "Read-only key" } },
+        responses: { "201": { description: "Created" }, "401": { description: "Unauthorized" }, "403": forbidden },
       },
     },
     "/api/tasks/{id}": {
-      get: { summary: "Get one task", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Task" }, "404": { description: "Not found" } } },
-      patch: { summary: "Update a task", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" } } },
-      delete: { summary: "Delete a task", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" } } },
+      get: { summary: "Get one task or occurrence", ...scope("read"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Task" }, "404": { description: "Not found" } } },
+      patch: { summary: "Edit a series or one-off. An occurrence id edits only that date.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" }, "403": forbidden } },
+      delete: { summary: "Delete a series or one-off. An occurrence id skips that date only.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" }, "403": forbidden } },
+    },
+    "/api/tasks/{id}/occurrence": {
+      patch: { summary: "Edit a single occurrence of a recurring series", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Occurrence updated" }, "403": forbidden } },
+    },
+    "/api/tasks/{id}/skip": {
+      post: { summary: "Skip a single occurrence without deleting the series", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Occurrence skipped" }, "403": forbidden } },
+    },
+    "/api/tasks/bulk": {
+      post: { summary: "Create many tasks with duplicate detection. onDuplicate=merge updates the existing row.", ...scope("write"), responses: { "201": { description: "Created, duplicates, merged" }, "403": forbidden } },
+    },
+    "/api/tasks/merge": {
+      post: { summary: "Merge duplicate tasks into keepId and delete dropIds", ...scope("write"), responses: { "200": { description: "Merged" }, "403": forbidden } },
+    },
+    "/api/import/preview": {
+      post: { summary: "Preview detected events and return duplicates and conflicts", ...scope("write"), responses: { "200": { description: "Preview with duplicates and conflicts" }, "403": forbidden } },
+    },
+    "/api/import/commit": {
+      post: { summary: "Confirm an import preview and save selected non-duplicate events", ...scope("write"), responses: { "200": { description: "Imported" }, "403": forbidden } },
+    },
+    "/api/family": {
+      get: { summary: "List family members and combined assignees", ...scope("admin"), responses: { "200": { description: "Members and combined assignees" }, "403": forbidden } },
+      post: { summary: "Add a family member", ...scope("admin"), responses: { "201": { description: "Created" }, "403": forbidden } },
+    },
+    "/api/family/{id}": {
+      patch: { summary: "Change a member name or color", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" }, "403": forbidden } },
+      delete: { summary: "Delete a member only if they have no tasks", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" }, "409": { description: "Member still has tasks" }, "403": forbidden } },
+    },
+    "/api/settings": {
+      get: { summary: "Read board branding, notification defaults, built-in agent flag, and memory rules", ...scope("admin"), responses: { "200": { description: "Settings" }, "403": forbidden } },
+      patch: { summary: "Update branding, notification defaults, built-in agent, and memory rules", ...scope("admin"), responses: { "200": { description: "Updated settings" }, "403": forbidden } },
+    },
+    "/api/audit": {
+      get: {
+        summary: "Recent audit entries with filters",
+        ...scope("admin"),
+        parameters: [
+          { name: "actor", in: "query", schema: { type: "string" } },
+          { name: "action", in: "query", schema: { type: "string" } },
+          { name: "entity", in: "query", schema: { type: "string" } },
+          { name: "from", in: "query", schema: { type: "string" } },
+          { name: "to", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer" } },
+        ],
+        responses: { "200": { description: "Audit entries" }, "403": forbidden },
+      },
+    },
+    "/api/invites": {
+      get: { summary: "List open invite links", ...scope("admin"), responses: { "200": { description: "Invites" }, "403": forbidden } },
+      post: { summary: "Create an invite link", ...scope("admin"), responses: { "200": { description: "Invite created" }, "403": forbidden } },
+    },
+    "/api/invites/{id}": {
+      delete: { summary: "Revoke an invite link", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Revoked" }, "403": forbidden } },
+    },
+    "/api/openapi.json": {
+      get: { summary: "This OpenAPI document", ...scope("read"), responses: { "200": { description: "OpenAPI JSON" }, "401": { description: "Unauthorized" } } },
     },
   },
 };

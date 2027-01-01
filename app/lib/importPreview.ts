@@ -21,6 +21,8 @@ export type ImportDraftEvent = {
   notes: string | null;
   duplicate: boolean;
   duplicateOf: string | null;
+  conflict: boolean;
+  conflictWith: string | null;
   dateWarning: string | null;
 };
 
@@ -70,7 +72,31 @@ const markDuplicates = async (events: ImportDraftEvent[]) => {
       const sameChild = String(meta.child ?? "") === event.child;
       return sameDate && sameTime && sameTitle && sameChild;
     });
-    return match ? { ...event, duplicate: true, duplicateOf: match.id } : event;
+    return match
+      ? { ...event, duplicate: true, duplicateOf: match.id, conflict: false, conflictWith: null }
+      : event;
+  });
+};
+
+const markConflicts = async (events: ImportDraftEvent[]) => {
+  if (!events.length) return events;
+  const dates = [...new Set(events.map((event) => event.date))];
+  const existing = await sql<{ id: string; title: string; date: string; metadata: unknown }>`
+    SELECT id::text AS id, title, "date"::text AS date, metadata
+    FROM schedule
+    WHERE left("date"::text, 10) = ANY(${dates}::text[])
+  `;
+  return events.map((event) => {
+    if (event.duplicate) return event;
+    const match = existing.rows.find((row) => {
+      const meta = row.metadata && typeof row.metadata === "object" ? (row.metadata as Record<string, unknown>) : {};
+      const sameDate = String(row.date).slice(0, 10) === event.date;
+      const sameTime = String(meta.time ?? "") === event.time;
+      const sameChild = String(meta.child ?? "") === event.child;
+      const sameTitle = String(row.title ?? "").replace(/\s+/g, " ").trim() === event.title.replace(/\s+/g, " ").trim();
+      return sameDate && sameTime && sameChild && !sameTitle;
+    });
+    return match ? { ...event, conflict: true, conflictWith: match.id } : event;
   });
 };
 
@@ -114,6 +140,8 @@ export const draftsFromUnknownEvents = async (rawEvents: unknown[]): Promise<Imp
       notes: typeof row.notes === "string" ? row.notes : null,
       duplicate: false,
       duplicateOf: null,
+      conflict: false,
+      conflictWith: null,
       dateWarning: resolved.warning,
     });
   }
@@ -134,7 +162,7 @@ export const draftsFromUnknownEvents = async (rawEvents: unknown[]): Promise<Imp
     }
     merged.push(event);
   }
-  return markDuplicates(merged);
+  return markConflicts(await markDuplicates(merged));
 };
 
 export const extractImportEvents = async (input: {

@@ -141,6 +141,13 @@ export default function FamilyRosterEditor({
                     />
                   );
                 })}
+                {row.color.startsWith("#") && (
+                  <span
+                    className="h-6 w-6 rounded-full ring-2 ring-offset-1 ring-slate-700"
+                    style={{ backgroundColor: row.color }}
+                    aria-label={row.color}
+                  />
+                )}
               </div>
             </div>
           ))}

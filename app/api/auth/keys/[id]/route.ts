@@ -22,7 +22,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   await revokeApiKey(id);
   const created = await createApiKey({
     name: existing.name,
-    scopes: existing.scopes.includes("write") ? ["read", "write"] : ["read"],
+    scopes: existing.scopes.includes("admin") ? ["admin"] : existing.scopes.includes("write") ? ["write"] : ["read"],
     createdBy: auth.user.id,
   });
   return NextResponse.json({ ok: true, key: created.record, token: created.token });

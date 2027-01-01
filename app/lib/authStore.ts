@@ -261,16 +261,22 @@ export const revokeSession = async (sid: string) => {
   await sql`DELETE FROM family_sessions WHERE token_hash = ${tokenHash}`;
 };
 
-export const createInvite = async (createdBy: string, hours = INVITE_TTL_HOURS) => {
+export const createInvite = async (createdBy: string | null, hours = INVITE_TTL_HOURS) => {
   await ensureAuthTables();
   const code = randomToken(12);
   const codeHash = await sha256Hex(code);
   const expires = new Date(Date.now() + hours * 3600000);
-  const result = await sql`
-    INSERT INTO family_invites (code_hash, created_by, expires_at)
-    VALUES (${codeHash}, ${createdBy}::uuid, ${expires.toISOString()}::timestamptz)
-    RETURNING id::text AS id, expires_at
-  `;
+  const result = createdBy
+    ? await sql`
+        INSERT INTO family_invites (code_hash, created_by, expires_at)
+        VALUES (${codeHash}, ${createdBy}::uuid, ${expires.toISOString()}::timestamptz)
+        RETURNING id::text AS id, expires_at
+      `
+    : await sql`
+        INSERT INTO family_invites (code_hash, created_by, expires_at)
+        VALUES (${codeHash}, NULL, ${expires.toISOString()}::timestamptz)
+        RETURNING id::text AS id, expires_at
+      `;
   return {
     id: String(result.rows[0]?.id ?? ""),
     code,

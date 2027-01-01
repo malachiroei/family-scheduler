@@ -189,21 +189,40 @@ const uniqueNames = (names: string[]) => {
   return out;
 };
 
+export const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
+export const isHexColor = (color: string | undefined | null): color is string =>
+  Boolean(color && HEX_COLOR_RE.test(color.trim()));
+
 export const iconColorFromBg = (color: string) =>
   color.startsWith("bg-") ? `text-${color.slice(3)}` : color;
 
 const paletteAt = (index: number) => COLOR_PALETTE[index % COLOR_PALETTE.length];
 
-const isPaletteColor = (color: string | undefined): color is string =>
+const isPaletteColor = (color: string | undefined) =>
   Boolean(color && COLOR_PALETTE.some((entry) => entry.color === color));
+
+export const combinedBadgeColor = (colors: string[]) => {
+  const hexes = colors.filter((color) => isHexColor(color));
+  if (hexes.length >= 2) return `linear-gradient(90deg, ${hexes[0]} 50%, ${hexes[1]} 50%)`;
+  if (hexes.length === 1) return hexes[0];
+  return "bg-indigo-500";
+};
 
 export const hydrateMember = (item: StoredFamilyMember, index: number, usedKeys?: Set<string>): FamilyMember => {
   const name = item.name.trim();
   const spec = specForName(name);
   const role: FamilyRole = item.role === "parent" || item.role === "child" ? item.role : spec.role;
   const palette = paletteAt(index);
-  const color = isPaletteColor(item.color) ? item.color : palette.color;
-  const iconColor = COLOR_PALETTE.find((entry) => entry.color === color)?.iconColor ?? iconColorFromBg(color);
+  const storedColor = typeof item.color === "string" ? item.color.trim() : "";
+  const color = isPaletteColor(storedColor)
+    ? storedColor
+    : HEX_COLOR_RE.test(storedColor)
+      ? storedColor.toUpperCase()
+      : palette.color;
+  const iconColor = isHexColor(color)
+    ? color
+    : COLOR_PALETTE.find((entry) => entry.color === color)?.iconColor ?? iconColorFromBg(color);
   let key = (item.key || spec.key).trim() || slugifyUnknown(name) || `member${index + 1}`;
   if (usedKeys) {
     const base = key;

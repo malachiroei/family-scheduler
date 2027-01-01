@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireFamilySession } from "@/app/lib/requireAuth";
+import { requireTasksAuth } from "@/app/lib/requireAuth";
 import { createTask } from "@/app/lib/taskApi";
 import { writeAuditLog } from "@/app/lib/auditLog";
 import { classTagsMatchFilter } from "@/app/lib/taskFields";
@@ -7,7 +7,7 @@ import { classTagsMatchFilter } from "@/app/lib/taskFields";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  const auth = await requireFamilySession(request);
+  const auth = await requireTasksAuth(request, "write");
   if (!auth.ok) return auth.response;
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const selectedClasses = Array.isArray(body.classes) ? body.classes.map((item) => String(item)) : [];
@@ -31,12 +31,13 @@ export async function POST(request: NextRequest) {
       child: typeof row.child === "string" ? row.child : undefined,
       type: typeof row.type === "string" ? row.type : "lesson",
       notes: typeof row.notes === "string" ? row.notes : null,
+      isRecurring: row.isRecurring === true || row.recurring === true,
     });
     saved.push(task);
     await writeAuditLog({
-      actorType: "session",
-      actorId: auth.user.id,
-      actorLabel: auth.user.phone || auth.user.email || auth.user.id,
+      actorType: auth.actorType,
+      actorId: auth.actorId,
+      actorLabel: auth.actorLabel,
       action: "import",
       entityType: "task",
       entityId: task.id,

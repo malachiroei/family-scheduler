@@ -1,5 +1,5 @@
 import { insertScheduleRows, newScheduleEventId, sql, updateScheduleRows } from "@/app/lib/db";
-import { archivePastOneOffs, buildMetadataFromIncoming, parseScheduleMetadata } from "@/app/lib/scheduleTable";
+import { archivePastOneOffs, buildMetadataFromIncoming, parseScheduleMetadata, type OccurrenceException } from "@/app/lib/scheduleTable";
 import { isoDate, parseFlexibleDate, weekdayIndexUtc } from "@/app/lib/scheduleDate";
 import { normalizeMetadataTime } from "@/app/lib/scheduleTime";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
@@ -39,6 +39,8 @@ type InternalTask = TaskRecord & {
   dayIndex: number;
   recurrenceIntervalWeeks: number | null;
   recurrenceAnchorDate: string | null;
+  skippedDates: string[];
+  exceptions: Record<string, OccurrenceException>;
 };
 
 const israelOffset = (date: string, time: string) => {
@@ -108,6 +110,8 @@ const rowToInternalTask = (row: TaskRow): InternalTask | null => {
     dayIndex: Number.isInteger(meta.dayIndex) ? meta.dayIndex : weekdayIndexUtc(date),
     recurrenceIntervalWeeks: meta.recurrenceIntervalWeeks ?? null,
     recurrenceAnchorDate: meta.recurrenceAnchorDate ?? null,
+    skippedDates: meta.skippedDates ?? [],
+    exceptions: meta.exceptions ?? {},
   };
 };
 
@@ -157,12 +161,28 @@ const occurrenceDates = (task: InternalTask, from: string, to: string) => {
   return dates;
 };
 
+const applyException = (task: InternalTask, date: string): InternalTask => {
+  const exception = task.exceptions[date];
+  if (!exception) return { ...task, date, start: israelStart(date, task.time) };
+  const time = exception.time || task.time;
+  return {
+    ...task,
+    date,
+    time,
+    start: israelStart(date, time),
+    title: exception.title || task.title,
+    endTime: exception.endTime === undefined ? task.endTime : exception.endTime,
+    location: exception.location === undefined ? task.location : exception.location,
+    child: exception.child || task.child,
+    notes: exception.notes === undefined ? task.notes : exception.notes,
+    type: exception.type || task.type,
+  };
+};
+
 const expandOccurrence = (task: InternalTask, date: string): TaskRecord =>
   toPublicTask({
-    ...task,
+    ...applyException(task, date),
     id: `${task.id}:${date}`,
-    date,
-    start: israelStart(date, task.time),
     occurrence: true,
     seriesId: task.seriesId || task.id,
     archived: false,
@@ -224,6 +244,7 @@ export const listTasks = async (filters: {
       continue;
     }
     for (const date of occurrenceDates(task, rangeStart, rangeEnd)) {
+      if (task.skippedDates.includes(date)) continue;
       if (filters.when === "future" && date < today) continue;
       if (filters.when === "past" && date >= today) continue;
       expanded.push(expandOccurrence(task, date));
@@ -242,7 +263,10 @@ export const getTask = async (id: string) => {
   `;
   const task = result.rows[0] ? rowToInternalTask(result.rows[0]) : null;
   if (!task) return null;
-  if (ref.occurrenceDate && task.isRecurring) return expandOccurrence(task, ref.occurrenceDate);
+  if (ref.occurrenceDate && task.isRecurring) {
+    if (task.skippedDates.includes(ref.occurrenceDate)) return null;
+    return expandOccurrence(task, ref.occurrenceDate);
+  }
   return toPublicTask(task);
 };
 
@@ -256,6 +280,7 @@ export const createTask = async (input: {
   type?: string;
   notes?: string | null;
   isRecurring?: boolean;
+  recurrenceIntervalWeeks?: number | null;
 }) => {
   const roster = await loadFamilyRoster();
   const date = parseFlexibleDate(input.date);
@@ -271,6 +296,9 @@ export const createTask = async (input: {
     type: normalizeTaskType(input.type || "other", input.title),
     title: input.title,
     isRecurring: Boolean(input.isRecurring),
+    recurringTemplateId: input.isRecurring ? id : undefined,
+    recurrenceIntervalWeeks: input.isRecurring ? input.recurrenceIntervalWeeks ?? null : null,
+    recurrenceAnchorDate: input.isRecurring ? date : null,
     completed: false,
     sendNotification: true,
     requireConfirmation: false,
@@ -288,8 +316,52 @@ export const createTask = async (input: {
   return (await getTask(id))!;
 };
 
+export const updateOccurrence = async (seriesId: string, date: string, patch: Record<string, unknown>) => {
+  const current = await getTask(seriesId);
+  if (!current?.isRecurring) return null;
+  const existing = await sql<{ metadata: unknown }>`SELECT metadata FROM schedule WHERE id::text = ${seriesId} LIMIT 1`;
+  const previous = parseScheduleMetadata(existing.rows[0]?.metadata);
+  const prior = previous.exceptions?.[date] ?? {};
+  const nextException: OccurrenceException = {
+    ...prior,
+    title: typeof patch.title === "string" && patch.title.trim() ? patch.title.trim() : prior.title,
+    time: typeof patch.time === "string" && /^\d{2}:\d{2}$/.test(patch.time) ? patch.time : prior.time,
+    endTime: patch.endTime === null || patch.end_time === null
+      ? null
+      : typeof patch.endTime === "string"
+        ? patch.endTime
+        : typeof patch.end_time === "string"
+          ? patch.end_time
+          : prior.endTime,
+    location: patch.location === null ? null : typeof patch.location === "string" ? patch.location : prior.location,
+    child: typeof patch.child === "string" ? patch.child : prior.child,
+    notes: patch.notes === null ? null : typeof patch.notes === "string" ? patch.notes : prior.notes,
+    type: typeof patch.type === "string" ? patch.type : prior.type,
+  };
+  const metadata = {
+    ...previous,
+    exceptions: { ...(previous.exceptions ?? {}), [date]: nextException },
+    skippedDates: (previous.skippedDates ?? []).filter((item) => item !== date),
+  };
+  await updateScheduleRows([{ id: seriesId, date: current.date, metadata, time: current.time }]);
+  return getTask(`${seriesId}:${date}`);
+};
+
+export const skipOccurrence = async (seriesId: string, date: string) => {
+  const current = await getTask(seriesId);
+  if (!current?.isRecurring) return null;
+  const existing = await sql<{ metadata: unknown }>`SELECT metadata FROM schedule WHERE id::text = ${seriesId} LIMIT 1`;
+  const previous = parseScheduleMetadata(existing.rows[0]?.metadata);
+  const skippedDates = [...new Set([...(previous.skippedDates ?? []), date])];
+  const exceptions = { ...(previous.exceptions ?? {}) };
+  delete exceptions[date];
+  await updateScheduleRows([{ id: seriesId, date: current.date, metadata: { ...previous, skippedDates, exceptions }, time: current.time }]);
+  return { ...current, id: `${seriesId}:${date}`, date, occurrence: true, skipped: true };
+};
+
 export const updateTask = async (id: string, patch: Record<string, unknown>) => {
   const ref = parseTaskRef(id);
+  if (ref.occurrenceDate) return updateOccurrence(ref.id, ref.occurrenceDate, patch);
   const current = await getTask(ref.id);
   if (!current) return null;
   id = ref.id;
@@ -309,6 +381,15 @@ export const updateTask = async (id: string, patch: Record<string, unknown>) => 
     type: typeof patch.type === "string" && patch.type.trim() ? normalizeTaskType(patch.type, title) : previous.type,
     completed: typeof patch.completed === "boolean" ? patch.completed : previous.completed,
     isRecurring: typeof patch.isRecurring === "boolean" ? patch.isRecurring : previous.isRecurring,
+    recurringTemplateId: (typeof patch.isRecurring === "boolean" ? patch.isRecurring : previous.isRecurring)
+      ? previous.recurringTemplateId || id
+      : null,
+    recurrenceIntervalWeeks: patch.recurrenceIntervalWeeks === undefined
+      ? previous.recurrenceIntervalWeeks
+      : patch.recurrenceIntervalWeeks,
+    recurrenceAnchorDate: typeof patch.recurrenceAnchorDate === "string"
+      ? patch.recurrenceAnchorDate
+      : previous.recurrenceAnchorDate,
     notes: patch.notes === null ? null : typeof patch.notes === "string" ? patch.notes : previous.notes,
     endTime: patch.endTime === null || patch.end_time === null
       ? null
@@ -329,8 +410,86 @@ export const updateTask = async (id: string, patch: Record<string, unknown>) => 
 
 export const deleteTask = async (id: string) => {
   const ref = parseTaskRef(id);
+  if (ref.occurrenceDate) return skipOccurrence(ref.id, ref.occurrenceDate);
   const current = await getTask(ref.id);
   if (!current) return null;
   await sql`DELETE FROM schedule WHERE id::text = ${ref.id}`;
   return current;
+};
+
+const sameTask = (row: { title: string; date: string; time: string; child: string }, candidate: { title: string; date: string; time: string; child: string }) =>
+  row.date === candidate.date &&
+  row.time === candidate.time &&
+  row.title.replace(/\s+/g, " ").trim() === candidate.title.replace(/\s+/g, " ").trim() &&
+  row.child === candidate.child;
+
+export const findDuplicateTask = async (candidate: { title: string; date: string; time?: string; child?: string }) => {
+  const roster = await loadFamilyRoster();
+  const date = parseFlexibleDate(candidate.date);
+  if (!date) return null;
+  const time = candidate.time && /^\d{2}:\d{2}$/.test(candidate.time) ? candidate.time : "08:00";
+  const child = roster.resolveMemberKey(candidate.child ?? "") || candidate.child || roster.defaultChildKey;
+  const tasks = await listTasks({ from: date, to: date, includeArchived: true, when: "all" });
+  return tasks.find((task) => sameTask(task, { title: candidate.title, date, time, child })) ?? null;
+};
+
+export const createTasksBulk = async (
+  items: Array<Record<string, unknown>>,
+  onDuplicate: "skip" | "merge" | "create" = "skip",
+) => {
+  const created = [];
+  const duplicates = [];
+  const merged = [];
+  for (const item of items) {
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const date = typeof item.date === "string" ? item.date.trim() : "";
+    if (!title || !date) continue;
+    const input = {
+      title,
+      date,
+      time: typeof item.time === "string" ? item.time : undefined,
+      endTime: typeof item.endTime === "string" ? item.endTime : typeof item.end_time === "string" ? item.end_time : null,
+      location: typeof item.location === "string" ? item.location : null,
+      child: typeof item.child === "string" ? item.child : typeof item.member === "string" ? item.member : undefined,
+      type: typeof item.type === "string" ? item.type : undefined,
+      notes: typeof item.notes === "string" ? item.notes : null,
+      isRecurring: item.isRecurring === true || item.recurring === true,
+      recurrenceIntervalWeeks: typeof item.recurrenceIntervalWeeks === "number" ? item.recurrenceIntervalWeeks : null,
+    };
+    const duplicate = onDuplicate === "create" ? null : await findDuplicateTask(input);
+    if (duplicate) {
+      duplicates.push({ incoming: input, existing: duplicate });
+      if (onDuplicate === "merge") {
+        const task = await updateTask(duplicate.id, {
+          endTime: input.endTime ?? duplicate.endTime,
+          location: input.location ?? duplicate.location,
+          notes: input.notes ?? duplicate.notes,
+          type: input.type ?? duplicate.type,
+        });
+        if (task) merged.push(task);
+      }
+      continue;
+    }
+    created.push(await createTask(input));
+  }
+  return { created, duplicates, merged };
+};
+
+export const mergeDuplicateTasks = async (keepId: string, dropIds: string[]) => {
+  const keep = await getTask(keepId);
+  if (!keep) return null;
+  const dropped = [];
+  for (const dropId of dropIds) {
+    if (!dropId || dropId === keepId) continue;
+    const other = await getTask(dropId);
+    if (!other) continue;
+    await updateTask(keepId, {
+      endTime: keep.endTime ?? other.endTime,
+      location: keep.location ?? other.location,
+      notes: keep.notes ?? other.notes,
+    });
+    const removed = await deleteTask(dropId);
+    if (removed) dropped.push(removed);
+  }
+  return { keep: await getTask(keepId), dropped };
 };

@@ -66,7 +66,15 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if ((pathname.startsWith("/api/tasks") || pathname === "/api/openapi.json") && hasBearer(request)) {
+  const bearerApi =
+    pathname.startsWith("/api/tasks") ||
+    pathname.startsWith("/api/family") ||
+    pathname.startsWith("/api/settings") ||
+    pathname.startsWith("/api/audit") ||
+    pathname.startsWith("/api/invites") ||
+    pathname.startsWith("/api/import") ||
+    pathname === "/api/openapi.json";
+  if (bearerApi && hasBearer(request)) {
     return NextResponse.next();
   }
 

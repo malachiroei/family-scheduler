@@ -2,7 +2,7 @@ import { sql } from "@/app/lib/db";
 import { randomToken, sha256Hex } from "@/app/lib/authCrypto";
 import { ensureAuthTables } from "@/app/lib/authStore";
 
-export type ApiKeyScope = "read" | "write";
+export type ApiKeyScope = "read" | "write" | "admin";
 
 export type ApiKeyRecord = {
   id: string;
@@ -20,7 +20,7 @@ const hashApiKey = async (raw: string) => sha256Hex(`${pepper()}:${raw}`);
 
 const asScopes = (raw: unknown): ApiKeyScope[] => {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.replace(/[{}]/g, "").split(",") : [];
-  return [...new Set(list.map((item) => String(item).trim()).filter((item): item is ApiKeyScope => item === "read" || item === "write"))];
+  return [...new Set(list.map((item) => String(item).trim()).filter((item): item is ApiKeyScope => item === "read" || item === "write" || item === "admin"))];
 };
 
 const asKey = (row: Record<string, unknown>): ApiKeyRecord | null => {
@@ -53,7 +53,11 @@ export const createApiKey = async (input: { name: string; scopes: ApiKeyScope[];
   const raw = `muse_${randomToken(32)}`;
   const keyHash = await hashApiKey(raw);
   const prefix = raw.slice(0, 12);
-  const scopes = input.scopes.includes("write") ? ["read", "write"] : ["read"];
+  const scopes: ApiKeyScope[] = input.scopes.includes("admin")
+    ? ["read", "write", "admin"]
+    : input.scopes.includes("write")
+      ? ["read", "write"]
+      : ["read"];
   const scopesLiteral = `{${scopes.join(",")}}`;
   const result = await sql`
     INSERT INTO api_keys (name, key_prefix, key_hash, scopes, created_by)

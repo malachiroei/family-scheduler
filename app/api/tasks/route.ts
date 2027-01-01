@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
       endTime: typeof body.endTime === "string" ? body.endTime : typeof body.end_time === "string" ? body.end_time : null,
       location: typeof body.location === "string" ? body.location : null,
       isRecurring: body.isRecurring === true || body.recurring === true,
+      recurrenceIntervalWeeks: typeof body.recurrenceIntervalWeeks === "number" ? body.recurrenceIntervalWeeks : null,
     });
     await writeAuditLog({
       actorType: auth.actorType,

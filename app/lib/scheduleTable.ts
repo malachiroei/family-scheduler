@@ -40,6 +40,18 @@ export type ScheduleEventMetadata = {
   location?: string | null;
   archived?: boolean;
   classGroup?: string | null;
+  skippedDates?: string[];
+  exceptions?: Record<string, OccurrenceException>;
+};
+
+export type OccurrenceException = {
+  title?: string;
+  time?: string;
+  endTime?: string | null;
+  location?: string | null;
+  child?: string;
+  notes?: string | null;
+  type?: string;
 };
 
 const defaultMetadata = (): ScheduleEventMetadata => ({
@@ -68,6 +80,8 @@ const defaultMetadata = (): ScheduleEventMetadata => ({
   location: null,
   archived: false,
   classGroup: null,
+  skippedDates: [],
+  exceptions: {},
 });
 
 /** Accepts whole weeks 2..8; anything else (including 1) means plain weekly and is stored as null. */
@@ -174,7 +188,34 @@ export const parseScheduleMetadata = (raw: unknown): ScheduleEventMetadata => {
       : typeof o.class_group === "string" && o.class_group.trim()
         ? o.class_group.trim()
         : null,
+    skippedDates: parseSkippedDates(o.skippedDates ?? o.skipped_dates),
+    exceptions: parseExceptions(o.exceptions),
   };
+};
+
+const parseSkippedDates = (raw: unknown): string[] => {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((item) => parseFlexibleDate(item)).filter((item): item is string => Boolean(item)))];
+};
+
+const parseExceptions = (raw: unknown): Record<string, OccurrenceException> => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, OccurrenceException> = {};
+  for (const [dateRaw, value] of Object.entries(raw as Record<string, unknown>)) {
+    const date = parseFlexibleDate(dateRaw);
+    if (!date || !value || typeof value !== "object" || Array.isArray(value)) continue;
+    const row = value as Record<string, unknown>;
+    out[date] = {
+      title: typeof row.title === "string" && row.title.trim() ? row.title.trim() : undefined,
+      time: typeof row.time === "string" && row.time.trim() ? normalizeMetadataTime(row.time, "") || undefined : undefined,
+      endTime: row.endTime === null || row.end_time === null ? null : normalizeOptionalClock(row.endTime ?? row.end_time) ?? undefined,
+      location: row.location === null ? null : cleanLocation(row.location) ?? undefined,
+      child: typeof row.child === "string" && row.child.trim() ? row.child.trim().toLowerCase() : undefined,
+      notes: row.notes === null ? null : cleanNotes(row.notes) ?? undefined,
+      type: typeof row.type === "string" && row.type.trim() ? row.type.trim().toLowerCase() : undefined,
+    };
+  }
+  return out;
 };
 
 export const buildMetadataFromIncoming = (incoming: {
@@ -204,6 +245,8 @@ export const buildMetadataFromIncoming = (incoming: {
   location?: string | null;
   archived?: boolean;
   classGroup?: string | null;
+  skippedDates?: string[];
+  exceptions?: Record<string, OccurrenceException>;
 }): ScheduleEventMetadata => {
   const recurring = parseMetadataBoolean(incoming.isRecurring);
   return {
@@ -236,6 +279,8 @@ export const buildMetadataFromIncoming = (incoming: {
     location: cleanLocation(incoming.location),
     archived: Boolean(incoming.archived),
     classGroup: incoming.classGroup?.trim() || null,
+    skippedDates: incoming.skippedDates ?? [],
+    exceptions: incoming.exceptions ?? {},
   };
 };
 

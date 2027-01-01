@@ -56,9 +56,35 @@ export const cronAuthorized = (request: NextRequest) => {
   return Boolean(token) && token === expected;
 };
 
-export const requireTasksAuth = async (
+export type NeededScope = "read" | "write" | "admin";
+
+const scopeAllows = (scopes: string[], needed: NeededScope) => {
+  const admin = scopes.includes("admin");
+  const write = admin || scopes.includes("write");
+  const read = write || scopes.includes("read");
+  if (needed === "admin") return admin;
+  if (needed === "write") return write;
+  return read;
+};
+
+const insufficient = (needed: NeededScope) =>
+  NextResponse.json(
+    {
+      error: needed === "admin"
+        ? "This API key does not have admin scope"
+        : needed === "write"
+          ? "This API key is read-only"
+          : "This API key cannot read",
+      code: "INSUFFICIENT_SCOPE",
+      required: needed,
+    },
+    { status: 403 },
+  );
+
+/** Session admins count as admin. Other signed-in family members can read and write tasks, not admin settings. */
+export const requireApiAuth = async (
   request: NextRequest,
-  needed: "read" | "write",
+  needed: NeededScope,
 ): Promise<ApiAuthOk | AuthFail> => {
   const limited = rateLimit(`tasks:${clientIp(request)}`, 120, 60_000);
   if (!limited.ok) return { ok: false, response: rateLimitResponse(limited.retryAfterSec) as NextResponse };
@@ -67,12 +93,7 @@ export const requireTasksAuth = async (
   if (bearer) {
     const key = await findActiveApiKey(bearer);
     if (!key) return { ok: false, response: unauthorized("Invalid API key") };
-    if (needed === "write" && !key.scopes.includes("write")) {
-      return { ok: false, response: NextResponse.json({ error: "Read-only API key", code: "FORBIDDEN" }, { status: 403 }) };
-    }
-    if (needed === "read" && !key.scopes.includes("read") && !key.scopes.includes("write")) {
-      return { ok: false, response: NextResponse.json({ error: "Missing read scope", code: "FORBIDDEN" }, { status: 403 }) };
-    }
+    if (!scopeAllows(key.scopes, needed)) return { ok: false, response: insufficient(needed) };
     await touchApiKey(key.id);
     return {
       ok: true,
@@ -86,12 +107,19 @@ export const requireTasksAuth = async (
 
   const user = await readSessionUser(request);
   if (!user) return { ok: false, response: unauthorized() };
+  const scopes = user.role === "admin" ? ["read", "write", "admin"] : ["read", "write"];
+  if (!scopeAllows(scopes, needed)) return { ok: false, response: insufficient(needed) };
   return {
     ok: true,
     actorType: "session",
     actorId: user.id,
     actorLabel: user.phone || user.email || user.id,
-    scopes: ["read", "write"],
+    scopes,
     user,
   };
 };
+
+export const requireTasksAuth = async (
+  request: NextRequest,
+  needed: "read" | "write",
+): Promise<ApiAuthOk | AuthFail> => requireApiAuth(request, needed);

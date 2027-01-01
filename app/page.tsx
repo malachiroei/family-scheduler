@@ -1598,11 +1598,30 @@ const getChildKeys = (key: ChildKey): BaseChildKey[] => getMemberKeysFromChildFi
 const memberVisual = (key: string) => {
   const keys = getMemberKeysFromChildField(key);
   const base = baseChildrenConfigValue()[keys[0] ?? key];
+  if (keys.length > 1) {
+    const colors = keys.map((memberKey) => baseChildrenConfigValue()[memberKey]?.color ?? '');
+    const hexes = colors.filter((color) => color.startsWith('#'));
+    const color = hexes.length >= 2
+      ? `linear-gradient(90deg, ${hexes[0]} 50%, ${hexes[1]} 50%)`
+      : hexes[0] || 'bg-indigo-500';
+    return {
+      name: labelForMemberKey(key),
+      color,
+      iconColor: hexes[0] || 'text-indigo-600',
+    };
+  }
   return {
     name: labelForMemberKey(key),
-    color: keys.length > 1 ? 'bg-indigo-500' : (base?.color ?? 'bg-slate-400'),
-    iconColor: keys.length > 1 ? 'text-indigo-600' : (base?.iconColor ?? 'text-slate-500'),
+    color: base?.color ?? 'bg-slate-400',
+    iconColor: base?.iconColor ?? 'text-slate-500',
   };
+};
+
+const colorDotProps = (color: string, sizeClass: string) => {
+  if (color.startsWith('#') || color.startsWith('linear-gradient')) {
+    return { className: `${sizeClass} rounded-full`, style: { background: color } as React.CSSProperties };
+  }
+  return { className: `${sizeClass} rounded-full ${color}` };
 };
 
 const remoteLearningTemplates: RecurringTemplate[] = [
@@ -4461,7 +4480,7 @@ export default function FamilyScheduler() {
       return (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 shadow-sm">
-            <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
+            <span {...colorDotProps(config.color, 'h-2.5 w-2.5')} />
             <span>{config.name}</span>
           </span>
         </div>
@@ -4476,7 +4495,7 @@ export default function FamilyScheduler() {
               key={`${childKey}-${baseKey}`}
               className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-sm"
             >
-              <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
+              <span {...colorDotProps(config.color, 'h-2.5 w-2.5')} />
               <span>{config.name}</span>
             </span>
           );
@@ -5804,7 +5823,7 @@ export default function FamilyScheduler() {
                       : 'bg-white border-slate-200 opacity-50 hover:opacity-100'
                 }`}
               >
-                <span className={`w-3 h-3 rounded-full ${config.color}`} />
+                <span {...colorDotProps(config.color, 'w-3 h-3')} />
                 <span className={`text-sm font-bold ${isActive ? 'text-white' : 'text-slate-700'}`}>{config.name}</span>
               </button>
             );
@@ -6215,7 +6234,7 @@ export default function FamilyScheduler() {
                             <span>{normalizeTimeForPicker(ev.time)}</span>
                             <span>·</span>
                             <span className={`inline-flex items-center gap-1 ${evChildKeys.length > 1 ? 'text-indigo-700' : childKey ? memberVisual(childKey).iconColor : 'text-slate-600'}`}>
-                              <span className={`h-2 w-2 rounded-full ${evChildKeys.length > 1 ? 'bg-indigo-500' : childKey ? memberVisual(childKey).color : 'bg-slate-400'}`} />
+                              <span {...colorDotProps(evChildKeys.length > 1 ? memberVisual(String(ev.child)).color : childKey ? memberVisual(childKey).color : 'bg-slate-400', 'h-2 w-2')} />
                               {childName}
                             </span>
                           </div>

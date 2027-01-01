@@ -39,7 +39,8 @@ export default function DocsPage() {
         <h1 className="text-2xl font-bold text-slate-800">Family Scheduler API</h1>
         <p className="text-sm text-slate-600">
           אימות עם <code>Authorization: Bearer &lt;API_KEY&gt;</code> או עם התחברות ללוח.
-          מפתח קריאה בלבד יכול לבצע GET. מפתח כתיבה יכול גם ליצור, לעדכן ולמחוק.
+          מפתח קריאה בלבד יכול לבצע GET. מפתח כתיבה יכול גם ליצור, לעדכן ולמחוק משימות.
+          מפתח מנהל יכול גם לשנות בני משפחה, הגדרות, הזמנות ויומן ביקורת.
         </p>
         <form
           className="flex gap-2"

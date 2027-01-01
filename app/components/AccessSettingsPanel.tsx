@@ -61,7 +61,7 @@ export default function AccessSettingsPanel() {
   const [freshToken, setFreshToken] = useState("");
   const [freshFeedUrl, setFreshFeedUrl] = useState("");
   const [keyName, setKeyName] = useState("");
-  const [keyScope, setKeyScope] = useState<"read" | "write">("write");
+  const [keyScope, setKeyScope] = useState<"read" | "write" | "admin">("write");
   const [feedMember, setFeedMember] = useState("");
   const [agentEnabled, setAgentEnabled] = useState(false);
   const [error, setError] = useState("");
@@ -269,11 +269,12 @@ export default function AccessSettingsPanel() {
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={keyScope}
-                onChange={(event) => setKeyScope(event.target.value === "read" ? "read" : "write")}
+                onChange={(event) => setKeyScope(event.target.value === "admin" ? "admin" : event.target.value === "read" ? "read" : "write")}
                 className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
               >
                 <option value="write">קריאה וכתיבה</option>
                 <option value="read">קריאה בלבד</option>
+                <option value="admin">מנהל</option>
               </select>
               <button type="button" disabled={busy} onClick={() => void createKey()} className="rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2">
                 יצירת מפתח

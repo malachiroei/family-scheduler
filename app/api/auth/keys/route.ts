@@ -15,7 +15,12 @@ export async function POST(request: NextRequest) {
   if (!auth.ok) return auth.response;
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "Muse";
-  const scopes: ApiKeyScope[] = body.scope === "write" || body.scopes === "write" ? ["read", "write"] : ["read"];
+  const requested = body.scope === "admin" || body.scopes === "admin"
+    ? "admin"
+    : body.scope === "write" || body.scopes === "write"
+      ? "write"
+      : "read";
+  const scopes: ApiKeyScope[] = requested === "admin" ? ["admin"] : requested === "write" ? ["write"] : ["read"];
   const created = await createApiKey({ name, scopes, createdBy: auth.user.id });
   return NextResponse.json({ ok: true, key: created.record, token: created.token });
 }

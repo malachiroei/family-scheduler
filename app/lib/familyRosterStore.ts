@@ -15,6 +15,7 @@ import {
   isPlaceholderMemberName,
   looksLikeMemberId,
   runtimeEnvFamilyMemberNames,
+  combinedBadgeColor,
   serializeFamilyMembers,
   specForName,
   type FamilyMember,
@@ -349,8 +350,9 @@ export const saveAppBranding = async (input: { app_title?: unknown; app_icon?: u
   return branding;
 };
 
-export const publicRosterPayload = (roster: FamilyRoster) => ({
-  members: roster.members.map((member: FamilyMember) => ({
+export const publicRosterPayload = (roster: FamilyRoster) => {
+  const members = roster.members.map((member: FamilyMember) => ({
+    id: member.key,
     key: member.key,
     name: member.name,
     role: member.role,
@@ -358,7 +360,25 @@ export const publicRosterPayload = (roster: FamilyRoster) => ({
     iconColor: member.iconColor,
     pushName: member.pushName,
     aliases: member.aliases,
-  })),
-  source: roster.source,
-  configured: roster.configured,
-});
+  }));
+  const combined = roster.childFormOptions
+    .map((option) => {
+      const keys = roster.getMemberKeysFromChildField(option.key);
+      if (keys.length < 2) return null;
+      const colors = keys.map((key) => roster.members.find((member) => member.key === key)?.color ?? "");
+      return {
+        id: option.key,
+        label: roster.labelForMemberKey(option.key),
+        members: keys,
+        colors,
+        color: combinedBadgeColor(colors),
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  return {
+    members,
+    combined,
+    source: roster.source,
+    configured: roster.configured,
+  };
+};
