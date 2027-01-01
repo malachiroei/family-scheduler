@@ -40,6 +40,7 @@ export const openApiDocument = {
           occurrence: { type: "boolean" },
           recurringTemplateId: { type: "string", nullable: true },
           timezone: { type: "string", example: "Asia/Jerusalem" },
+          eveningBefore: { type: "boolean" },
         },
       },
       FamilyMember: {
@@ -73,7 +74,7 @@ export const openApiDocument = {
   paths: {
     "/api/tasks": {
       get: {
-        summary: "List tasks. With from/to, recurring series expand into dated occurrences.",
+        summary: "List tasks. With from/to, recurring series expand into dated occurrences. Saturday Johnny walks are generated from the stored 3-week rotation.",
         ...scope("read"),
         parameters: [
           { name: "from", in: "query", schema: { type: "string", format: "date" } },
@@ -93,8 +94,8 @@ export const openApiDocument = {
     },
     "/api/tasks/{id}": {
       get: { summary: "Get one task or occurrence", ...scope("read"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Task" }, "404": { description: "Not found" } } },
-      patch: { summary: "Edit a series or one-off. An occurrence id edits only that date.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" }, "403": forbidden } },
-      delete: { summary: "Delete a series or one-off. An occurrence id skips that date only.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" }, "403": forbidden } },
+      patch: { summary: "Edit a series or one-off. An occurrence id edits only that date. A johnny-sat-YYYY-MM-DD-morning|noon id swaps that Saturday only.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" }, "403": forbidden } },
+      delete: { summary: "Delete a series or one-off. An occurrence id skips that date only. A johnny-sat id skips that Saturday slot without changing the cycle.", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" }, "403": forbidden } },
     },
     "/api/tasks/{id}/occurrence": {
       patch: { summary: "Edit a single occurrence of a recurring series", ...scope("write"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Occurrence updated" }, "403": forbidden } },
@@ -122,9 +123,18 @@ export const openApiDocument = {
       patch: { summary: "Change a member name or color", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Updated" }, "403": forbidden } },
       delete: { summary: "Delete a member only if they have no tasks", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Deleted" }, "409": { description: "Member still has tasks" }, "403": forbidden } },
     },
+    "/api/backup": {
+      get: { summary: "Export a JSON backup of schedule, roster, settings, Johnny rotation, and memory rules", ...scope("admin"), responses: { "200": { description: "Backup" }, "403": forbidden } },
+    },
+    "/api/backup/restore": {
+      post: { summary: "Restore from a backup after typing RESTORE. A fresh backup is saved first.", ...scope("admin"), responses: { "200": { description: "Restored" }, "403": forbidden } },
+    },
+    "/api/backup/auto": {
+      get: { summary: "Write the weekly automatic backup. Cron only.", responses: { "200": { description: "Saved or skipped" }, "401": { description: "Unauthorized" } } },
+    },
     "/api/settings": {
-      get: { summary: "Read board branding, notification defaults, built-in agent flag, and memory rules", ...scope("admin"), responses: { "200": { description: "Settings" }, "403": forbidden } },
-      patch: { summary: "Update branding, notification defaults, built-in agent, and memory rules", ...scope("admin"), responses: { "200": { description: "Updated settings" }, "403": forbidden } },
+      get: { summary: "Read board branding, notification defaults, and stored memory rules", ...scope("admin"), responses: { "200": { description: "Settings" }, "403": forbidden } },
+      patch: { summary: "Update branding, notification defaults, and stored memory rules", ...scope("admin"), responses: { "200": { description: "Updated settings" }, "403": forbidden } },
     },
     "/api/audit": {
       get: {
@@ -142,11 +152,20 @@ export const openApiDocument = {
       },
     },
     "/api/invites": {
-      get: { summary: "List open invite links", ...scope("admin"), responses: { "200": { description: "Invites" }, "403": forbidden } },
-      post: { summary: "Create an invite link", ...scope("admin"), responses: { "200": { description: "Invite created" }, "403": forbidden } },
+      get: { summary: "List invite links, including who they were created for and whether they were used", ...scope("admin"), responses: { "200": { description: "Invites" }, "403": forbidden } },
+      post: { summary: "Create an invite link. Optional intendedFor names the family member.", ...scope("admin"), responses: { "200": { description: "Invite created" }, "403": forbidden } },
     },
     "/api/invites/{id}": {
       delete: { summary: "Revoke an invite link", ...scope("admin"), parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Revoked" }, "403": forbidden } },
+    },
+    "/api/auth/users": {
+      get: { summary: "List family accounts with last login and disabled state. Session admin only.", responses: { "200": { description: "Users" }, "403": { description: "Admin session required" } } },
+    },
+    "/api/auth/sessions": {
+      get: { summary: "List active sessions. Session admin only.", responses: { "200": { description: "Sessions" }, "403": { description: "Admin session required" } } },
+    },
+    "/api/auth/sessions/{id}": {
+      delete: { summary: "Revoke one active session. Session admin only.", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "Revoked" }, "404": { description: "Not found" } } },
     },
     "/api/openapi.json": {
       get: { summary: "This OpenAPI document", ...scope("read"), responses: { "200": { description: "OpenAPI JSON" }, "401": { description: "Unauthorized" } } },

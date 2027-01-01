@@ -223,7 +223,7 @@ export const loadFamilyRoster = async (): Promise<FamilyRoster> => {
     const stored = await readStoredFamilyRoster();
     const storedHasRealNames = Boolean(stored?.some((member) => !isPlaceholderMemberName(member.name)));
     if (stored?.length && storedHasRealNames) {
-      const members = hydrateStoredMembers(stored);
+      const members = hydrateStoredMembers(stored).filter((member) => member.key !== "roi_sivan" && member.name !== "רועי וסיון");
       const roster = createFamilyRoster(members, "db");
       rosterCache = { roster, at: Date.now() };
       const shouldRewriteEnglishIds = stored.some(

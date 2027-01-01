@@ -18,6 +18,7 @@ import { dateForWeekdayInRange, parseHebrewScheduleRange, parseWeeklyScheduleMes
 import { inferNotificationCategory, sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { resolveGeminiApiKey } from "@/app/lib/llmKeys";
 import { requireFamilySession } from "@/app/lib/requireAuth";
+import { generateSaturdayJohnny, parseJohnnyOccurrenceId, updateJohnnyOccurrence } from "@/app/lib/johnnyRotation";
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -47,7 +48,7 @@ const modelAliasMap: Record<string, SupportedModel> = {
   "gemini-2.0-flash": "gemini-3.8-flash",
   "gemini-2.0-flash-exp": "gemini-3.8-flash",
 };
-const allowedTypes = ["dog", "gym", "sport", "game", "lesson", "dance", "other"] as const;
+const allowedTypes = ["dog", "sport", "game", "lesson", "dance", "other"] as const;
 
 const getChildTargetLabel = (rawChild: unknown, roster: FamilyRoster = fallbackRoster) => {
   const key = typeof rawChild === "string" ? rawChild.trim() : "";
@@ -335,6 +336,7 @@ const sanitizeDbEvent = (event: unknown, roster: FamilyRoster = fallbackRoster) 
       : typeof candidate.end_time === "string" && candidate.end_time.trim()
         ? candidate.end_time.trim()
         : null,
+    eveningBefore: candidate.eveningBefore === true || candidate.evening_before === true,
     location: typeof candidate.location === "string" && candidate.location.trim()
       ? candidate.location.trim().slice(0, 200)
       : null,
@@ -832,13 +834,47 @@ async function handleGet(request: NextRequest) {
         endTime: meta.endTime ?? undefined,
         location: meta.location ?? undefined,
         archived: meta.archived === true,
+        eveningBefore: meta.eveningBefore === true,
         notificationCategory: inferNotificationCategory({
           category: meta.notificationCategory,
           type: meta.type,
           title: r.title,
         }),
       };
+    }).filter((event) => {
+      if (event.archived) return false;
+      const saturdayJohnny = event.dayIndex === 6 && /ג׳וני|ג'וני/.test(String(event.title || "")) && event.isRecurring;
+      return !saturdayJohnny;
     });
+
+    const johnny = await generateSaturdayJohnny(range.start, range.end);
+    for (const item of johnny) {
+      events.push({
+        id: item.id,
+        date: item.date,
+        dayIndex: 6,
+        time: item.time,
+        child: item.child,
+        title: item.title,
+        zoomLink: undefined,
+        type: item.type,
+        isRecurring: false,
+        recurringTemplateId: undefined,
+        recurrenceIntervalWeeks: undefined,
+        recurrenceAnchorDate: undefined,
+        completed: false,
+        sendNotification: true,
+        requireConfirmation: false,
+        reminderLeadMinutes: null,
+        league: undefined,
+        notes: undefined,
+        endTime: undefined,
+        location: undefined,
+        archived: false,
+        eveningBefore: false,
+        notificationCategory: inferNotificationCategory({ type: item.type, title: item.title }),
+      });
+    }
 
     return NextResponse.json({ events });
   } catch (error) {
@@ -862,6 +898,10 @@ export async function PUT(request: NextRequest) {
     const incoming = sanitizeDbEvent(body?.event, roster);
     if (!incoming) {
       return NextResponse.json({ error: "Invalid event payload" }, { status: 400 });
+    }
+    if (parseJohnnyOccurrenceId(incoming.eventId)) {
+      const updated = await updateJohnnyOccurrence(incoming.eventId, { child: incoming.child });
+      return NextResponse.json({ ok: true, event: updated });
     }
 
     const upsertResult = await runDb(() => upsertScheduleEvent(incoming), DB_WRITE_TIMEOUT_MS);
@@ -947,6 +987,15 @@ export async function DELETE(request: NextRequest) {
     }
 
     if (clearAll) {
+      if (auth.user.role !== "admin") {
+        return NextResponse.json({ error: "Admin only", code: "FORBIDDEN" }, { status: 403 });
+      }
+      const confirm = String(body?.confirm ?? url.searchParams.get("confirm") ?? "").trim();
+      if (confirm !== "DELETE ALL TASKS") {
+        return NextResponse.json({ error: "Type DELETE ALL TASKS to confirm a full reset", code: "CONFIRM_REQUIRED" }, { status: 400 });
+      }
+      const { saveWeeklyBackup } = await import("@/app/lib/backupStore");
+      await saveWeeklyBackup();
       await sql`DELETE FROM schedule`;
       return NextResponse.json({ ok: true });
     }
@@ -985,6 +1034,11 @@ export async function DELETE(request: NextRequest) {
         RETURNING id
       `;
       return NextResponse.json({ ok: true, deleted: removed.rowCount ?? removed.rows?.length ?? 0 });
+    }
+
+    if (parseJohnnyOccurrenceId(eventId)) {
+      await updateJohnnyOccurrence(eventId, { skip: true });
+      return NextResponse.json({ ok: true, deleted: 1 });
     }
 
     const removed = await sql`
@@ -1348,9 +1402,9 @@ export async function POST(request: NextRequest) {
 שבוע העבודה הוא:
 0=יום ראשון, 1=יום שני, 2=יום שלישי, 3=יום רביעי, 4=יום חמישי, 5=יום שישי, 6=שבת
 ילדים מותרים: ${roster.children.map((member) => `${member.key} (${member.name})`).join(", ")}
-סוגים מותרים: dog, gym, sport, game, lesson, dance, other
+סוגים מותרים: dog, sport, game, lesson, dance, other
 פורמט לכל איבר (שדות חובה כמו למעלה; אופציונלי: recurringWeekly, date YYYY-MM-DD, endTime, location):
-{ "dayIndex": number, "date": "YYYY-MM-DD", "time": string, "endTime": string|null, "child": "${childKeysPrompt}|amit_alin", "title": string, "location": string|null, "type": "dog|gym|sport|game|lesson|dance|other", "recurringWeekly"?: boolean }
+{ "dayIndex": number, "date": "YYYY-MM-DD", "time": string, "endTime": string|null, "child": "${childKeysPrompt}|amit_alin", "title": string, "location": string|null, "type": "dog|sport|game|lesson|dance|other", "recurringWeekly"?: boolean }
 אל תזיז תאריך ביום אחד. אם כתוב תאריך בלוח, שמור אותו כמו שהוא.
 אם המשתמש מבקש משימה קבועה / חוזרת כל שבוע / "קבוע" / "כל שבוע" — קבע recurringWeekly: true לאירועים הרלוונטיים.
 

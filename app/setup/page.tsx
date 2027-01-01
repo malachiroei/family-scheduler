@@ -1,12 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import AuthForm from "@/app/components/AuthForm";
 
 export default function SetupPage() {
   const router = useRouter();
   const [token, setToken] = useState("");
+
+  useEffect(() => {
+    void fetch("/api/auth/status", { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data: { needsSetup?: boolean }) => {
+        if (!data.needsSetup) router.replace("/login");
+      })
+      .catch(() => undefined);
+  }, [router]);
 
   return (
     <AuthForm

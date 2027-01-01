@@ -61,7 +61,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const cronPath = pathname === "/api/notifications/check" || pathname === "/api/push/remind" || pathname === "/api/notifications/subscriptions";
+  const cronPath = pathname === "/api/notifications/check" || pathname === "/api/push/remind" || pathname === "/api/notifications/subscriptions" || pathname === "/api/backup/auto";
   if (cronPath && hasBearer(request)) {
     return NextResponse.next();
   }
@@ -73,6 +73,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/api/audit") ||
     pathname.startsWith("/api/invites") ||
     pathname.startsWith("/api/import") ||
+    pathname.startsWith("/api/backup") ||
     pathname === "/api/openapi.json";
   if (bearerApi && hasBearer(request)) {
     return NextResponse.next();

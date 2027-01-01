@@ -100,7 +100,12 @@ const icsStamp = (date: string, time: string) => `${date.replace(/-/g, "")}T${(t
 
 export const renderCalendarIcs = async (memberFilter?: string | null) => {
   const roster = await loadFamilyRoster();
-  const tasks = await listTasks({ when: "all", child: memberFilter || null });
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
+  const from = today;
+  const toDate = new Date(`${today}T00:00:00Z`);
+  toDate.setUTCDate(toDate.getUTCDate() + 180);
+  const to = toDate.toISOString().slice(0, 10);
+  const tasks = await listTasks({ from, to, when: "all", child: memberFilter || null });
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",

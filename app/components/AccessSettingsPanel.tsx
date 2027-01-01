@@ -15,6 +15,9 @@ type InviteRow = {
   id: string;
   expires_at: string;
   created_at: string;
+  intended_for?: string | null;
+  used_at?: string | null;
+  open?: boolean;
 };
 
 type UserRow = {
@@ -24,6 +27,8 @@ type UserRow = {
   role: "admin" | "member";
   display_name: string | null;
   created_at: string;
+  last_login?: string | null;
+  disabled_at?: string | null;
 };
 
 type FeedRow = {
@@ -50,7 +55,7 @@ const formatWhen = (value: string) => {
   return date.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem" });
 };
 
-export default function AccessSettingsPanel() {
+export default function AccessSettingsPanel({ section = "access" }: { section?: "access" | "audit" }) {
   const [role, setRole] = useState<"admin" | "member" | null>(null);
   const [inviteUrl, setInviteUrl] = useState("");
   const [invites, setInvites] = useState<InviteRow[]>([]);
@@ -63,7 +68,9 @@ export default function AccessSettingsPanel() {
   const [keyName, setKeyName] = useState("");
   const [keyScope, setKeyScope] = useState<"read" | "write" | "admin">("write");
   const [feedMember, setFeedMember] = useState("");
-  const [agentEnabled, setAgentEnabled] = useState(false);
+  const [sessions, setSessions] = useState<Array<{ id: string; display_name: string | null; phone: string | null; email: string | null; last_seen_at: string }>>([]);
+  const [inviteFor, setInviteFor] = useState("");
+  const [rosterMembers, setRosterMembers] = useState<Array<{ key: string; name: string }>>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -72,27 +79,36 @@ export default function AccessSettingsPanel() {
     if (!me.ok) return;
     const data = (await me.json()) as { user?: { role?: "admin" | "member" } };
     setRole(data.user?.role ?? "member");
-    const agentRes = await fetch("/api/settings/agent", { cache: "no-store" });
-    const agentData = (await agentRes.json().catch(() => ({}))) as { enabled?: boolean };
-    setAgentEnabled(Boolean(agentData.enabled));
     if (data.user?.role === "admin") {
-      const [keysRes, invitesRes, usersRes, feedsRes, auditRes] = await Promise.all([
+      const [keysRes, invitesRes, usersRes, feedsRes, auditRes, sessionsRes, familyRes] = await Promise.all([
         fetch("/api/auth/keys", { cache: "no-store" }),
         fetch("/api/auth/invites", { cache: "no-store" }),
         fetch("/api/auth/users", { cache: "no-store" }),
         fetch("/api/calendar/feeds", { cache: "no-store" }),
         fetch("/api/auth/audit", { cache: "no-store" }),
+        fetch("/api/auth/sessions", { cache: "no-store" }),
+        fetch("/api/family", { cache: "no-store" }),
       ]);
       const keysData = (await keysRes.json().catch(() => ({}))) as { keys?: ApiKeyRow[] };
       const invitesData = (await invitesRes.json().catch(() => ({}))) as { invites?: InviteRow[] };
       const usersData = (await usersRes.json().catch(() => ({}))) as { users?: UserRow[] };
       const feedsData = (await feedsRes.json().catch(() => ({}))) as { feeds?: FeedRow[] };
       const auditData = (await auditRes.json().catch(() => ({}))) as { entries?: AuditRow[] };
+      const sessionsData = (await sessionsRes.json().catch(() => ({}))) as { sessions?: Array<{ id: string; display_name: string | null; phone: string | null; email: string | null; last_seen_at: string }> };
+      const familyData = (await familyRes.json().catch(() => ({}))) as { members?: Array<{ key?: string; name?: string }> };
       setKeys(Array.isArray(keysData.keys) ? keysData.keys : []);
       setInvites(Array.isArray(invitesData.invites) ? invitesData.invites : []);
       setUsers(Array.isArray(usersData.users) ? usersData.users : []);
       setFeeds(Array.isArray(feedsData.feeds) ? feedsData.feeds : []);
       setAudit(Array.isArray(auditData.entries) ? auditData.entries : []);
+      setSessions(Array.isArray(sessionsData.sessions) ? sessionsData.sessions : []);
+      setRosterMembers(
+        Array.isArray(familyData.members)
+          ? familyData.members
+              .map((member) => ({ key: String(member.key || ""), name: String(member.name || "") }))
+              .filter((member) => member.key && member.name)
+          : [],
+      );
     }
   }, []);
 
@@ -103,7 +119,11 @@ export default function AccessSettingsPanel() {
   const createInvite = async () => {
     setBusy(true);
     setError("");
-    const res = await fetch("/api/auth/invites", { method: "POST" });
+    const res = await fetch("/api/auth/invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ intendedFor: inviteFor.trim() || null }),
+    });
     const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
     if (!res.ok) setError(data.error || "יצירת הזמנה נכשלה");
     else {
@@ -194,31 +214,49 @@ export default function AccessSettingsPanel() {
     setBusy(false);
   };
 
-  const toggleAgent = async () => {
-    setBusy(true);
-    const res = await fetch("/api/settings/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: !agentEnabled }),
-    });
-    if (!res.ok) setError("עדכון הסוכן נכשל");
-    else {
-      setAgentEnabled(!agentEnabled);
-      window.dispatchEvent(new Event("family-scheduler-agent-changed"));
-    }
-    setBusy(false);
-  };
-
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.href = "/login";
   };
+
+  const joinedNames = new Set(
+    users.flatMap((user) => [user.display_name, user.phone, user.email].filter((value): value is string => Boolean(value))),
+  );
+  const missingMembers = rosterMembers.filter((member) =>
+    !users.some((user) => {
+      const label = `${user.display_name || ""} ${user.phone || ""} ${user.email || ""}`;
+      return label.includes(member.name) || user.display_name === member.key;
+    }) && !joinedNames.has(member.name),
+  );
+
+  if (section === "audit") {
+    return (
+      <div className="space-y-2 border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+        <div className="text-xs font-bold text-slate-800">יומן שינויים</div>
+        {role !== "admin" && <p className="text-[11px] text-slate-500">רק מנהל רואה את יומן השינויים.</p>}
+        {role === "admin" && audit.length === 0 && <p className="text-[11px] text-slate-500">אין רשומות עדיין.</p>}
+        {role === "admin" && audit.map((entry) => (
+          <div key={entry.id} className="text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+            {formatWhen(entry.created_at)} · {entry.actor_label}
+            {entry.actor_type === "api_key" ? " (מפתח API)" : ""} · {entry.action} · {entry.entity_type}
+            {entry.entity_id ? ` ${entry.entity_id.slice(0, 8)}` : ""}
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2 border border-slate-200 rounded-xl p-2.5 bg-slate-50">
       <div className="text-xs font-bold text-slate-800">גישה ואבטחה</div>
       {role === "admin" && (
         <>
+          <input
+            value={inviteFor}
+            onChange={(event) => setInviteFor(event.target.value)}
+            placeholder="למי ההזמנה, למשל סיון"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+          />
           <button
             type="button"
             disabled={busy}
@@ -236,10 +274,15 @@ export default function AccessSettingsPanel() {
             {invites.length === 0 && <p className="text-[11px] text-slate-500">אין קישורים פתוחים.</p>}
             {invites.map((invite) => (
               <div key={invite.id} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
-                <span>בתוקף עד {formatWhen(invite.expires_at)}</span>
+                <span>
+                  {invite.intended_for ? `עבור ${invite.intended_for} · ` : ""}
+                  {invite.used_at ? "נוצל" : invite.open === false ? "לא פעיל" : `בתוקף עד ${formatWhen(invite.expires_at)}`}
+                </span>
+                {!invite.used_at && (
                 <button type="button" className="font-bold text-rose-700" onClick={() => void revokeInvite(invite.id)}>
                   בטל קישור
                 </button>
+                )}
               </div>
             ))}
           </div>
@@ -248,15 +291,27 @@ export default function AccessSettingsPanel() {
             {users.map((user) => (
               <div key={user.id} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
                 <span>
-                  {user.display_name || "ללא שם"} · {user.phone ? formatIsraeliMobile(user.phone) : user.email || "ללא פרטי קשר"} · {user.role === "admin" ? "מנהל" : "בן משפחה"} · {formatWhen(user.created_at)}
+                  {user.display_name || "ללא שם"} · {user.phone ? formatIsraeliMobile(user.phone) : user.email || "ללא פרטי קשר"} · {user.role === "admin" ? "מנהל" : "בן משפחה"} · כניסה אחרונה {user.last_login ? formatWhen(user.last_login) : "אין"}{user.disabled_at ? " · הגישה כבויה" : ""}
                 </span>
-                {user.role !== "admin" && (
+                {user.role !== "admin" && !user.disabled_at && (
                   <button type="button" className="font-bold text-rose-700" onClick={() => void removeUser(user.id)}>
-                    הסר גישה
+                    כבה גישה
                   </button>
                 )}
               </div>
             ))}
+          </div>
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold text-slate-600">עדיין בלי חשבון</div>
+            {missingMembers.length === 0 ? (
+              <p className="text-[11px] text-slate-500">כל בני המשפחה הצטרפו.</p>
+            ) : (
+              missingMembers.map((member) => (
+                <div key={member.key} className="text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                  {member.name} · עדיין לא הצטרף/ה
+                </div>
+              ))
+            )}
           </div>
           <div className="space-y-1">
             <div className="text-[11px] font-bold text-slate-600">מפתחות API</div>
@@ -332,22 +387,20 @@ export default function AccessSettingsPanel() {
               </div>
             ))}
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void toggleAgent()}
-            className="w-full rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2"
-          >
-            {agentEnabled ? "כיבוי הסוכן המובנה" : "הפעלת הסוכן המובנה"}
-          </button>
           <div className="space-y-1">
-            <div className="text-[11px] font-bold text-slate-600">יומן שינויים</div>
-            {audit.length === 0 && <p className="text-[11px] text-slate-500">אין רשומות עדיין.</p>}
-            {audit.map((entry) => (
-              <div key={entry.id} className="text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
-                {formatWhen(entry.created_at)} · {entry.actor_label}
-                {entry.actor_type === "api_key" ? " (מפתח API)" : ""} · {entry.action} · {entry.entity_type}
-                {entry.entity_id ? ` ${entry.entity_id.slice(0, 8)}` : ""}
+            <div className="text-[11px] font-bold text-slate-600">חיבורים פעילים</div>
+            {sessions.map((session) => (
+              <div key={session.id} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                <span>{session.display_name || session.phone || session.email || "משתמש"} · {formatWhen(session.last_seen_at)}</span>
+                <button
+                  type="button"
+                  className="font-bold text-rose-700"
+                  onClick={() => {
+                    void fetch(`/api/auth/sessions/${session.id}`, { method: "DELETE" }).then(() => load());
+                  }}
+                >
+                  נתק
+                </button>
               </div>
             ))}
           </div>

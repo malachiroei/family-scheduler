@@ -5,6 +5,7 @@ import { normalizeMetadataTime } from "@/app/lib/scheduleTime";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
 import { normalizeTaskType } from "@/app/lib/taskTypes";
 import { isPastOneOff } from "@/app/lib/taskFields";
+import { generateSaturdayJohnny, parseJohnnyOccurrenceId, updateJohnnyOccurrence } from "@/app/lib/johnnyRotation";
 
 export type TaskRecord = {
   id: string;
@@ -24,6 +25,7 @@ export type TaskRecord = {
   seriesId: string | null;
   occurrence: boolean;
   recurringTemplateId: string | null;
+  eveningBefore: boolean;
 };
 
 type TaskRow = {
@@ -107,6 +109,7 @@ const rowToInternalTask = (row: TaskRow): InternalTask | null => {
     seriesId,
     occurrence: false,
     recurringTemplateId: meta.recurringTemplateId ?? null,
+    eveningBefore: meta.eveningBefore === true,
     dayIndex: Number.isInteger(meta.dayIndex) ? meta.dayIndex : weekdayIndexUtc(date),
     recurrenceIntervalWeeks: meta.recurrenceIntervalWeeks ?? null,
     recurrenceAnchorDate: meta.recurrenceAnchorDate ?? null,
@@ -130,10 +133,11 @@ const toPublicTask = (task: InternalTask): TaskRecord => ({
   notes: task.notes,
   archived: task.archived,
   timezone: task.timezone,
-  seriesId: task.seriesId,
-  occurrence: task.occurrence,
-  recurringTemplateId: task.recurringTemplateId,
-});
+    seriesId: task.seriesId,
+    occurrence: task.occurrence,
+    recurringTemplateId: task.recurringTemplateId,
+    eveningBefore: task.eveningBefore,
+  });
 
 export const rowToTask = (row: TaskRow): TaskRecord | null => {
   const task = rowToInternalTask(row);
@@ -230,11 +234,54 @@ export const listTasks = async (filters: {
       if (filters.when !== "past" && filters.when !== "all" && task.archived && !filters.includeArchived) return false;
       if (filters.recurring === true && !task.isRecurring) return false;
       if (filters.recurring === false && task.isRecurring) return false;
+      if (task.archived && !filters.includeArchived && filters.when !== "past") return false;
+      if (task.isRecurring && task.dayIndex === 6 && /ג׳וני|ג'וני/.test(task.title)) return false;
       return task.title !== "__JOHNNY_SUPPRESSED__";
     });
 
+  const johnnyAsTasks = async (start: string, end: string): Promise<TaskRecord[]> => {
+    const generated = await generateSaturdayJohnny(start, end);
+    return generated
+      .filter((item) => {
+        if (filters.child) {
+          const wanted = roster.resolveMemberKey(filters.child) || filters.child;
+          if (item.child !== wanted && item.child !== filters.child) return false;
+        }
+        if (filters.when === "future" && item.date < today) return false;
+        if (filters.when === "past" && item.date >= today) return false;
+        if (filters.recurring === true) return false;
+        return true;
+      })
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        date: item.date,
+        start: israelStart(item.date, item.time),
+        time: item.time,
+        endTime: null,
+        location: null,
+        child: item.child,
+        type: item.type,
+        isRecurring: false,
+        completed: false,
+        notes: null,
+        archived: false,
+        timezone: "Asia/Jerusalem" as const,
+        seriesId: item.seriesId,
+        occurrence: true,
+        recurringTemplateId: item.seriesId,
+        eveningBefore: false,
+      }));
+  };
+
   if (!expandRange || !rangeStart || !rangeEnd) {
-    return matched.map(toPublicTask);
+    const base = matched.map(toPublicTask);
+    if (filters.recurring === true) return base;
+    const horizonStart = from || today;
+    const horizonEnd = to || addDaysIso(today, 180);
+    return [...base, ...(await johnnyAsTasks(horizonStart, horizonEnd))].sort(
+      (a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.title.localeCompare(b.title),
+    );
   }
 
   const expanded: TaskRecord[] = [];
@@ -250,10 +297,37 @@ export const listTasks = async (filters: {
       expanded.push(expandOccurrence(task, date));
     }
   }
+  expanded.push(...(await johnnyAsTasks(rangeStart, rangeEnd)));
   return expanded.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.title.localeCompare(b.title));
 };
 
 export const getTask = async (id: string) => {
+  const johnny = parseJohnnyOccurrenceId(id);
+  if (johnny) {
+    const generated = await generateSaturdayJohnny(johnny.date, johnny.date);
+    const match = generated.find((item) => item.id === id);
+    if (!match) return null;
+    return {
+      id: match.id,
+      title: match.title,
+      date: match.date,
+      start: israelStart(match.date, match.time),
+      time: match.time,
+      endTime: null,
+      location: null,
+      child: match.child,
+      type: match.type,
+      isRecurring: false,
+      completed: false,
+      notes: null,
+      archived: false,
+      timezone: "Asia/Jerusalem" as const,
+      seriesId: match.seriesId,
+      occurrence: true,
+      recurringTemplateId: match.seriesId,
+      eveningBefore: false,
+    };
+  }
   const ref = parseTaskRef(id);
   const result = await sql<TaskRow>`
     SELECT id::text AS id, title, "date"::text AS date, metadata, end_time, location
@@ -360,6 +434,11 @@ export const skipOccurrence = async (seriesId: string, date: string) => {
 };
 
 export const updateTask = async (id: string, patch: Record<string, unknown>) => {
+  if (parseJohnnyOccurrenceId(id)) {
+    const child = typeof patch.child === "string" ? patch.child : undefined;
+    await updateJohnnyOccurrence(id, { child, skip: patch.skip === true });
+    return getTask(id);
+  }
   const ref = parseTaskRef(id);
   if (ref.occurrenceDate) return updateOccurrence(ref.id, ref.occurrenceDate, patch);
   const current = await getTask(ref.id);
@@ -409,6 +488,11 @@ export const updateTask = async (id: string, patch: Record<string, unknown>) => 
 };
 
 export const deleteTask = async (id: string) => {
+  if (parseJohnnyOccurrenceId(id)) {
+    const before = await getTask(id);
+    await updateJohnnyOccurrence(id, { skip: true });
+    return before;
+  }
   const ref = parseTaskRef(id);
   if (ref.occurrenceDate) return skipOccurrence(ref.id, ref.occurrenceDate);
   const current = await getTask(ref.id);

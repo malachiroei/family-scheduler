@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sendUpcomingTaskReminders } from "@/app/lib/push";
+import { sendEveningBeforeReminders, sendUpcomingTaskReminders } from "@/app/lib/push";
 import { cronAuthorized, readSessionUser } from "@/app/lib/requireAuth";
 
 export const maxDuration = 30;
@@ -45,7 +45,11 @@ const runCheck = async (request: NextRequest) => {
       }),
       CHECK_DEADLINE_MS,
     );
-    const processed = typeof result.sent === "number" ? result.sent : 0;
+    const evening = await sendEveningBeforeReminders({ timeZone: "Asia/Jerusalem" }).catch((error) => {
+      console.error("[NOTIFICATIONS_CHECK] evening-before failed", error);
+      return { sent: 0 };
+    });
+    const processed = (typeof result.sent === "number" ? result.sent : 0) + (typeof evening.sent === "number" ? evening.sent : 0);
     console.log("[NOTIFICATIONS_CHECK] done", { processed, israel: currentIsraelTime });
     return NextResponse.json({ success: true, processed });
   } catch (error) {

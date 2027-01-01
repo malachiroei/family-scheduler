@@ -736,6 +736,31 @@ export const sendUpcomingTaskReminders = async (
     rowCount: tasksRaw.rowCount,
   };
 
+  try {
+    const { generateSaturdayJohnny } = await import("@/app/lib/johnnyRotation");
+    const johnny = await generateSaturdayJohnny(fromDate, toDate);
+    for (const item of johnny) {
+      tasksResult.rows.push({
+        id: item.id,
+        text: item.title,
+        day: item.date,
+        time: item.time,
+        child: item.child,
+        type: item.type,
+        is_weekly: false,
+        completed: false,
+        notified: false,
+        send_notification: true,
+        require_confirmation: false,
+        needs_ack: false,
+        reminder_lead_minutes: null,
+        notification_category: null,
+      });
+    }
+  } catch (error) {
+    console.error("[notifications:check] johnny rotation failed", error);
+  }
+
   console.log("[notifications:check] window tasks:", tasksResult.rows.length, fromDate, toDate);
 
   let sent = 0;
@@ -1035,4 +1060,83 @@ export const sendUpcomingTaskReminders = async (
     strictChildUserOnly,
     timeZone: timeZone || null,
   };
+};
+
+const EVENING_BEFORE_START_MINUTES = 18 * 60;
+const EVENING_BEFORE_END_MINUTES = 22 * 60;
+
+export const sendEveningBeforeReminders = async (options?: { timeZone?: string }) => {
+  const timeZone = typeof options?.timeZone === "string" && options.timeZone.trim()
+    ? options.timeZone.trim()
+    : "Asia/Jerusalem";
+  const now = getNowInTimeZone(timeZone);
+  if (now.minutes < EVENING_BEFORE_START_MINUTES || now.minutes > EVENING_BEFORE_END_MINUTES) {
+    return { sent: 0, skipped: "outside_evening_window" as const };
+  }
+
+  const tomorrow = shiftIsoDate(now.dateKey, now.minutes, 24 * 60);
+  const { listTasks } = await import("@/app/lib/taskApi");
+  const roster = peekFamilyRoster() ?? await loadFamilyRoster();
+  const tasks = (await listTasks({ from: tomorrow, to: tomorrow, when: "all" }))
+    .filter((task) => task.eveningBefore && !task.completed && !task.archived);
+
+  let subscriptions: SubscriptionRow[] = [];
+  try {
+    const subscriptionsResult = await sql<SubscriptionRow>`
+      SELECT endpoint, p256dh, auth, user_name, receive_all, watch_children, reminder_lead_minutes
+      FROM push_subscriptions
+    `;
+    subscriptions = subscriptionsResult.rows;
+  } catch (error) {
+    console.error("[notifications:evening] subscription query failed", error);
+    return { sent: 0, skipped: "subscriptions" as const };
+  }
+
+  let sent = 0;
+  const sentKeys: string[] = [];
+  const deadEndpoints: string[] = [];
+  for (const task of tasks) {
+    const audienceChildren = normalizeTaskChildNames(String(task.child || ""), roster);
+    const taskParentNames = normalizeTaskParentNames(String(task.child || ""), roster);
+    const targets = subscriptions.filter((subscription) => {
+      if (Boolean(subscription.receive_all)) return true;
+      const subscriberName = normalizeAllowedUserName(subscription.user_name, roster);
+      if (subscriberName && isParentUserName(subscriberName, roster) && taskParentNames.includes(subscriberName)) {
+        return true;
+      }
+      return shouldSubscriptionReceiveTask(subscription, audienceChildren, roster);
+    });
+    for (const subscription of targets) {
+      const dispatchKey = `evening-before:${task.id}:${task.date}:${subscription.endpoint}`;
+      try {
+        const existing = await sql`SELECT 1 FROM push_reminder_dispatches WHERE dispatch_key = ${dispatchKey} LIMIT 1`;
+        if (existing.rowCount) continue;
+      } catch {
+        // Send anyway if the dispatch table is unavailable.
+      }
+      const result = await sendToSubscription(subscription, {
+        title: "תזכורת לערב שלפני",
+        body: `מחר ב-${task.time}: ${task.title}`,
+        url: "/",
+        category: inferNotificationCategory({ type: task.type, title: task.title }),
+      });
+      if (result.removed) deadEndpoints.push(subscription.endpoint);
+      if (!result.ok) continue;
+      sent += 1;
+      sentKeys.push(dispatchKey);
+    }
+  }
+  await dropSubscriptions(deadEndpoints);
+  if (sentKeys.length) {
+    try {
+      await sql`
+        INSERT INTO push_reminder_dispatches (dispatch_key, sent_at)
+        SELECT key, NOW() FROM unnest(${sentKeys}::text[]) AS key
+        ON CONFLICT (dispatch_key) DO NOTHING
+      `;
+    } catch (error) {
+      console.error("[notifications:evening] dispatch insert failed", error);
+    }
+  }
+  return { sent, scanned: tasks.length, tomorrow };
 };

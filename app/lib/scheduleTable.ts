@@ -42,6 +42,7 @@ export type ScheduleEventMetadata = {
   classGroup?: string | null;
   skippedDates?: string[];
   exceptions?: Record<string, OccurrenceException>;
+  eveningBefore?: boolean;
 };
 
 export type OccurrenceException = {
@@ -82,6 +83,7 @@ const defaultMetadata = (): ScheduleEventMetadata => ({
   classGroup: null,
   skippedDates: [],
   exceptions: {},
+  eveningBefore: false,
 });
 
 /** Accepts whole weeks 2..8; anything else (including 1) means plain weekly and is stored as null. */
@@ -190,6 +192,7 @@ export const parseScheduleMetadata = (raw: unknown): ScheduleEventMetadata => {
         : null,
     skippedDates: parseSkippedDates(o.skippedDates ?? o.skipped_dates),
     exceptions: parseExceptions(o.exceptions),
+    eveningBefore: parseMetadataBoolean(o.eveningBefore ?? o.evening_before),
   };
 };
 
@@ -247,6 +250,7 @@ export const buildMetadataFromIncoming = (incoming: {
   classGroup?: string | null;
   skippedDates?: string[];
   exceptions?: Record<string, OccurrenceException>;
+  eveningBefore?: boolean;
 }): ScheduleEventMetadata => {
   const recurring = parseMetadataBoolean(incoming.isRecurring);
   return {
@@ -281,6 +285,7 @@ export const buildMetadataFromIncoming = (incoming: {
     classGroup: incoming.classGroup?.trim() || null,
     skippedDates: incoming.skippedDates ?? [],
     exceptions: incoming.exceptions ?? {},
+    eveningBefore: Boolean(incoming.eveningBefore),
   };
 };
 

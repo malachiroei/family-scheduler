@@ -17,7 +17,7 @@ export type FamilyUser = {
   display_name: string | null;
 };
 
-export type FamilyUserRow = FamilyUser & { created_at: string };
+export type FamilyUserRow = FamilyUser & { created_at: string; disabled_at: string | null; last_login: string | null };
 
 export type PendingInvite = {
   id: string;
@@ -68,6 +68,12 @@ export const ensureAuthTables = async () => {
     await sql`ALTER TABLE family_invites ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '7 days')`;
   } catch (error) {
     console.warn("[auth] invite expiry default skipped", error instanceof Error ? error.message : error);
+  }
+  try {
+    await sql`ALTER TABLE family_users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ`;
+    await sql`ALTER TABLE family_invites ADD COLUMN IF NOT EXISTS intended_for TEXT`;
+  } catch (error) {
+    console.warn("[auth] access columns apply skipped", error instanceof Error ? error.message : error);
   }
   try {
     await sql`ALTER TABLE family_users ADD COLUMN IF NOT EXISTS phone TEXT`;
@@ -155,12 +161,13 @@ export const countUsers = async () => {
 export const findUserByEmail = async (email: string) => {
   await ensureAuthTables();
   const result = await sql`
-    SELECT id::text AS id, email, phone, role, display_name, password_hash
+    SELECT id::text AS id, email, phone, role, display_name, password_hash, disabled_at
     FROM family_users
     WHERE email IS NOT NULL AND lower(email) = lower(${email})
     LIMIT 1
   `;
   const row = result.rows[0] as Record<string, unknown> | undefined;
+  if (row?.disabled_at) return null;
   const user = asUser(row);
   const passwordHash = typeof row?.password_hash === "string" ? row.password_hash : "";
   return user && passwordHash ? { user, passwordHash } : null;
@@ -200,12 +207,13 @@ export const findUserByPhone = async (phone: string) => {
   const normalized = normalizeIsraeliMobile(phone);
   if (!normalized) return null;
   const result = await sql`
-    SELECT id::text AS id, email, phone, role, display_name, password_hash
+    SELECT id::text AS id, email, phone, role, display_name, password_hash, disabled_at
     FROM family_users
     WHERE phone = ${normalized}
     LIMIT 1
   `;
   const row = result.rows[0] as Record<string, unknown> | undefined;
+  if (row?.disabled_at) return null;
   const user = asUser(row);
   const passwordHash = typeof row?.password_hash === "string" ? row.password_hash : "";
   return user && passwordHash ? { user, passwordHash } : null;
@@ -241,7 +249,7 @@ export const loadSessionUser = async (claims: SessionClaims) => {
   await ensureAuthTables();
   const tokenHash = await sha256Hex(claims.sid);
   const result = await sql`
-    SELECT u.id::text AS id, u.email, u.phone, u.role, u.display_name
+    SELECT u.id::text AS id, u.email, u.phone, u.role, u.display_name, u.disabled_at
     FROM family_sessions s
     JOIN family_users u ON u.id = s.user_id
     WHERE s.token_hash = ${tokenHash}
@@ -249,7 +257,9 @@ export const loadSessionUser = async (claims: SessionClaims) => {
       AND u.id::text = ${claims.uid}
     LIMIT 1
   `;
-  const user = asUser(result.rows[0] as Record<string, unknown> | undefined);
+  const row = result.rows[0] as Record<string, unknown> | undefined;
+  if (row?.disabled_at) return null;
+  const user = asUser(row);
   if (!user) return null;
   await sql`UPDATE family_sessions SET last_seen_at = NOW() WHERE token_hash = ${tokenHash}`;
   return user;
@@ -261,20 +271,41 @@ export const revokeSession = async (sid: string) => {
   await sql`DELETE FROM family_sessions WHERE token_hash = ${tokenHash}`;
 };
 
-export const createInvite = async (createdBy: string | null, hours = INVITE_TTL_HOURS) => {
+export const listActiveSessions = async () => {
+  await ensureAuthTables();
+  const result = await sql`
+    SELECT s.id::text AS id, s.user_id::text AS user_id, s.created_at::text AS created_at,
+           s.last_seen_at::text AS last_seen_at, s.expires_at::text AS expires_at,
+           u.display_name, u.phone, u.email, u.role
+    FROM family_sessions s
+    JOIN family_users u ON u.id = s.user_id
+    WHERE s.expires_at > NOW()
+    ORDER BY s.last_seen_at DESC
+  `;
+  return result.rows;
+};
+
+export const revokeSessionById = async (id: string) => {
+  await ensureAuthTables();
+  const result = await sql`DELETE FROM family_sessions WHERE id::text = ${id}`;
+  return result.rowCount > 0;
+};
+
+export const createInvite = async (createdBy: string | null, hours = INVITE_TTL_HOURS, intendedFor?: string | null) => {
   await ensureAuthTables();
   const code = randomToken(12);
   const codeHash = await sha256Hex(code);
   const expires = new Date(Date.now() + hours * 3600000);
+  const intended = intendedFor?.trim() || null;
   const result = createdBy
     ? await sql`
-        INSERT INTO family_invites (code_hash, created_by, expires_at)
-        VALUES (${codeHash}, ${createdBy}::uuid, ${expires.toISOString()}::timestamptz)
+        INSERT INTO family_invites (code_hash, created_by, expires_at, intended_for)
+        VALUES (${codeHash}, ${createdBy}::uuid, ${expires.toISOString()}::timestamptz, ${intended})
         RETURNING id::text AS id, expires_at
       `
     : await sql`
-        INSERT INTO family_invites (code_hash, created_by, expires_at)
-        VALUES (${codeHash}, NULL, ${expires.toISOString()}::timestamptz)
+        INSERT INTO family_invites (code_hash, created_by, expires_at, intended_for)
+        VALUES (${codeHash}, NULL, ${expires.toISOString()}::timestamptz, ${intended})
         RETURNING id::text AS id, expires_at
       `;
   return {
@@ -347,17 +378,29 @@ export const registerWithInvite = async (input: {
 
 export const listPendingInvites = async () => {
   await ensureAuthTables();
-  const result = await sql<{ id: string; expires_at: string; created_at: string }>`
-    SELECT id::text AS id, expires_at::text AS expires_at, created_at::text AS created_at
+  const result = await sql<{
+    id: string;
+    expires_at: string;
+    created_at: string;
+    intended_for: string | null;
+    used_at: string | null;
+    used_by: string | null;
+  }>`
+    SELECT id::text AS id, expires_at::text AS expires_at, created_at::text AS created_at,
+           intended_for, used_at::text AS used_at, used_by::text AS used_by
     FROM family_invites
-    WHERE used_at IS NULL AND expires_at > NOW()
     ORDER BY created_at DESC
+    LIMIT 40
   `;
   return result.rows.map((row) => ({
     id: row.id,
     expires_at: row.expires_at,
     created_at: row.created_at,
-  })) satisfies PendingInvite[];
+    intended_for: row.intended_for,
+    used_at: row.used_at,
+    used_by: row.used_by,
+    open: !row.used_at && Date.parse(row.expires_at) > Date.now(),
+  }));
 };
 
 export const revokeInvite = async (id: string) => {
@@ -378,24 +421,34 @@ export const listFamilyUsers = async () => {
     role: string;
     display_name: string | null;
     created_at: string;
+    disabled_at: string | null;
+    last_login: string | null;
   }>`
-    SELECT id::text AS id, email, phone, role, display_name, created_at::text AS created_at
-    FROM family_users
-    ORDER BY created_at ASC
+    SELECT u.id::text AS id, u.email, u.phone, u.role, u.display_name, u.created_at::text AS created_at,
+           u.disabled_at::text AS disabled_at,
+           MAX(s.last_seen_at)::text AS last_login
+    FROM family_users u
+    LEFT JOIN family_sessions s ON s.user_id = u.id
+    GROUP BY u.id
+    ORDER BY u.created_at ASC
   `;
   return result.rows
     .map((row) => {
       const user = asUser(row);
-      return user ? { ...user, created_at: row.created_at } : null;
+      return user ? { ...user, created_at: row.created_at, disabled_at: row.disabled_at, last_login: row.last_login } : null;
     })
-    .filter((row): row is FamilyUserRow => Boolean(row));
+    .filter((row): row is FamilyUserRow => row !== null);
 };
 
 export const removeMemberAccess = async (id: string) => {
   await ensureAuthTables();
   const result = await sql`
-    DELETE FROM family_users
-    WHERE id::text = ${id} AND role = 'member'
+    UPDATE family_users
+    SET disabled_at = NOW()
+    WHERE id::text = ${id} AND role = 'member' AND disabled_at IS NULL
   `;
+  if (result.rowCount) {
+    await sql`DELETE FROM family_sessions WHERE user_id::text = ${id}`;
+  }
   return result.rowCount > 0;
 };
