@@ -35,7 +35,7 @@ const isPublicPath = (pathname: string) => {
 };
 
 const hasBearer = (request: NextRequest) => {
-  const header = request.headers.get("authorization") || "";
+  const header = (request.headers.get("authorization") || "").trim();
   return /^Bearer\s+\S+/i.test(header);
 };
 
@@ -68,6 +68,7 @@ export async function middleware(request: NextRequest) {
 
   const bearerApi =
     pathname.startsWith("/api/tasks") ||
+    pathname.startsWith("/api/schedule") ||
     pathname.startsWith("/api/family") ||
     pathname.startsWith("/api/settings") ||
     pathname.startsWith("/api/audit") ||

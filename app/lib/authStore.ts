@@ -1,4 +1,4 @@
-import { sql, withDbTransaction } from "@/app/lib/db";
+import { sql, sqlRead, withDbTransaction } from "@/app/lib/db";
 import { hashPassword, verifyPassword } from "@/app/lib/passwordHash";
 import { looksLikePhone, normalizeIsraeliMobile } from "@/app/lib/phone";
 import {
@@ -245,10 +245,15 @@ export const createSession = async (user: FamilyUser) => {
   return { cookie: await signSessionClaims(claims), expires };
 };
 
+const isMissingRelation = (error: unknown) => {
+  const code = String((error as { code?: string } | undefined)?.code ?? "");
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return code === "42P01" || /relation .* does not exist/i.test(message);
+};
+
 export const loadSessionUser = async (claims: SessionClaims) => {
-  await ensureAuthTables();
   const tokenHash = await sha256Hex(claims.sid);
-  const result = await sql`
+  const readUser = () => sqlRead`
     SELECT u.id::text AS id, u.email, u.phone, u.role, u.display_name, u.disabled_at
     FROM family_sessions s
     JOIN family_users u ON u.id = s.user_id
@@ -257,11 +262,19 @@ export const loadSessionUser = async (claims: SessionClaims) => {
       AND u.id::text = ${claims.uid}
     LIMIT 1
   `;
+  let result;
+  try {
+    result = await readUser();
+  } catch (error) {
+    if (!isMissingRelation(error)) throw error;
+    await ensureAuthTables();
+    result = await readUser();
+  }
   const row = result.rows[0] as Record<string, unknown> | undefined;
   if (row?.disabled_at) return null;
   const user = asUser(row);
   if (!user) return null;
-  await sql`UPDATE family_sessions SET last_seen_at = NOW() WHERE token_hash = ${tokenHash}`;
+  void sql`UPDATE family_sessions SET last_seen_at = NOW() WHERE token_hash = ${tokenHash}`.catch(() => undefined);
   return user;
 };
 

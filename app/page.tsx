@@ -2064,6 +2064,7 @@ export default function FamilyScheduler() {
   }));
   const [scheduleLoadedWeekKey, setScheduleLoadedWeekKey] = useState<string | null>(null);
   const scheduleLoadedWeekKeyRef = useRef<string | null>(null);
+  const [cachePaintedWeekKey, setCachePaintedWeekKey] = useState<string | null>(null);
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
   const [editingEvent, setEditingEvent] = useState<{
     sourceWeekKey: string;
@@ -2165,9 +2166,9 @@ export default function FamilyScheduler() {
   const weekKey = toIsoDate(weekStart);
   const days = weeksData[weekKey] ?? [];
   const todayIso = toIsoDate(new Date());
-  // Hide the board until the first /api/schedule response so cache, builtin Johnny,
-  // and later Postgres rows never appear as a partial week.
-  const showScheduleLoading = scheduleLoadedWeekKey === null && !scheduleLoadError;
+  // Show a complete cached week immediately, then replace it atomically when the
+  // server response arrives. Never paint builtin Johnny-only or a half-fetched week.
+  const showScheduleLoading = scheduleLoadedWeekKey === null && cachePaintedWeekKey !== weekKey && !scheduleLoadError;
   const isSyncingSchedule = isHydrated && !showScheduleLoading && scheduleLoadedWeekKey !== weekKey && !scheduleLoadError;
   const isShowingAll = selectedChildFilters.length === 0;
   const toggleChildFilter = (childKey: BaseChildKey) => {
@@ -2554,6 +2555,10 @@ export default function FamilyScheduler() {
             setWeekStart(initialWeekStart);
             setRecurringTemplates(normalized.recurringTemplates);
             setWeeksData(normalized.weeksData);
+            const cachedWeek = normalized.weeksData[toIsoDate(initialWeekStart)];
+            if (Array.isArray(cachedWeek) && cachedWeek.length === 7) {
+              setCachePaintedWeekKey(toIsoDate(initialWeekStart));
+            }
           }
           return;
         }

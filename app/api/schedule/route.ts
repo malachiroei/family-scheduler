@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { ensureDatabaseConnectionString, formatPublicDbError, getDatabaseConfig, isTransientDbError, sql, sqlJson, withDbRetry } from "@/app/lib/db";
+import { ensureDatabaseConnectionString, formatPublicDbError, getDatabaseConfig, isTransientDbError, sql, sqlJson, sqlRead, withDbRetry } from "@/app/lib/db";
 import {
   buildMetadataFromIncoming,
   ensureScheduleExtraColumns,
@@ -18,7 +18,7 @@ import { isPastOneOff } from "@/app/lib/taskFields";
 import { dateForWeekdayInRange, parseHebrewScheduleRange, parseWeeklyScheduleMessage } from "@/app/lib/weeklyScheduleParse";
 import { inferNotificationCategory, sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { resolveGeminiApiKey } from "@/app/lib/llmKeys";
-import { requireFamilySession } from "@/app/lib/requireAuth";
+import { readBearerToken, requireApiAuth, requireFamilySession } from "@/app/lib/requireAuth";
 import { generateSaturdayJohnny, parseJohnnyOccurrenceId, updateJohnnyOccurrence } from "@/app/lib/johnnyRotation";
 
 export const dynamic = 'force-dynamic';
@@ -751,11 +751,33 @@ const scheduleReadRange = (request: NextRequest): { start: string; end: string }
   return { start: isoDay(past), end: isoDay(future) };
 };
 
+const requireScheduleAuth = async (request: NextRequest, needed: "read" | "write") => {
+  if (readBearerToken(request)) return requireApiAuth(request, needed);
+  return requireFamilySession(request);
+};
+
+const timingNow = () => Date.now();
+
+const withServerTiming = (response: NextResponse, parts: Record<string, number>) => {
+  const header = Object.entries(parts)
+    .map(([name, ms]) => `${name};dur=${Math.max(0, Math.round(ms))}`)
+    .join(", ");
+  response.headers.set("Server-Timing", header);
+  console.log("[API] GET /api/schedule timing", parts);
+  return response;
+};
+
 export async function GET(request: NextRequest) {
-  const auth = await requireFamilySession(request);
-  if (!auth.ok) return auth.response;
+  const totalStarted = timingNow();
+  const authStarted = timingNow();
+  const auth = await requireScheduleAuth(request, "read");
+  const authMs = timingNow() - authStarted;
+  if (!auth.ok) {
+    return withServerTiming(auth.response, { auth: authMs, total: timingNow() - totalStarted });
+  }
   try {
-    return await withDbTimeout(handleGet(request), DB_TIMEOUT_MS);
+    const response = await withDbTimeout(handleGet(request, { authMs, totalStarted }), DB_TIMEOUT_MS);
+    return response;
   } catch (error) {
     if (error instanceof DbTimeoutError) {
       console.error("[API] GET /api/schedule timed out", getDatabaseConfig().source);
@@ -769,10 +791,12 @@ export async function GET(request: NextRequest) {
   }
 }
 
-async function handleGet(request: NextRequest) {
+async function handleGet(request: NextRequest, timing?: { authMs: number; totalStarted: number }) {
   try {
     debugScheduleLog('[API] GET /api/schedule');
+    const tableStarted = timingNow();
     const tableStatus = await ensureScheduleTableReady();
+    const tableMs = timingNow() - tableStarted;
     if (!tableStatus.ok) {
       if (tableStatus.code === "MISSING_POSTGRES_ENV") {
         return NextResponse.json([]);
@@ -784,20 +808,37 @@ async function handleGet(request: NextRequest) {
     const range = scheduleReadRange(request);
     // Archive, the week query, and Saturday Johnny are independent. Run them together
     // so the first calendar paint is not a serial DB waterfall.
-    const [, result, johnny] = await Promise.all([
-      archivePastOneOffs(),
-      sql`
-        SELECT id, title, "date", metadata
-        FROM schedule
-        WHERE (
-          left("date"::text, 10) >= ${range.start}
-          AND left("date"::text, 10) <= ${range.end}
-        )
-        OR COALESCE(metadata->>'isRecurring', '') IN ('true', '1')
-        ORDER BY "date" ASC, COALESCE(metadata->>'time', '00:00') ASC
-      `,
-      generateSaturdayJohnny(range.start, range.end),
+    after(() => {
+      void archivePastOneOffs();
+    });
+    let archiveMs = 0;
+    let selectMs = 0;
+    let johnnyMs = 0;
+    const parallelStarted = timingNow();
+    const [result, johnny] = await Promise.all([
+      (async () => {
+        const started = timingNow();
+        const rows = await sqlRead`
+          SELECT id, title, "date", metadata
+          FROM schedule
+          WHERE (
+            left("date"::text, 10) >= ${range.start}
+            AND left("date"::text, 10) <= ${range.end}
+          )
+          OR COALESCE(metadata->>'isRecurring', '') IN ('true', '1')
+          ORDER BY "date" ASC, COALESCE(metadata->>'time', '00:00') ASC
+        `;
+        selectMs = timingNow() - started;
+        return rows;
+      })(),
+      (async () => {
+        const started = timingNow();
+        const items = await generateSaturdayJohnny(range.start, range.end);
+        johnnyMs = timingNow() - started;
+        return items;
+      })(),
     ]);
+    const parallelMs = timingNow() - parallelStarted;
     debugScheduleLog("DB Action Success:", result.rowCount);
 
     const rows = result.rows;
@@ -881,7 +922,19 @@ async function handleGet(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ events });
+    const response = NextResponse.json({ events });
+    if (timing) {
+      return withServerTiming(response, {
+        auth: timing.authMs,
+        table: tableMs,
+        archive: archiveMs,
+        select: selectMs,
+        johnny: johnnyMs,
+        parallel: parallelMs,
+        total: timingNow() - timing.totalStarted,
+      });
+    }
+    return response;
   } catch (error) {
     // Handled (logged + 500/504) by GET().
     throw error;

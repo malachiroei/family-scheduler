@@ -20,9 +20,11 @@ const unauthorized = (message = "Unauthorized") =>
   NextResponse.json({ error: message, code: "UNAUTHORIZED" }, { status: 401 });
 
 export const readBearerToken = (request: NextRequest) => {
-  const header = request.headers.get("authorization") || "";
+  const header = (request.headers.get("authorization") || "").trim();
   const match = header.match(/^Bearer\s+(.+)$/i);
-  return match?.[1]?.trim() || request.nextUrl.searchParams.get("api_key")?.trim() || "";
+  const bearer = (match?.[1] || "").trim().replace(/^["']|["']$/g, "");
+  const queryKey = request.nextUrl.searchParams.get("api_key")?.trim().replace(/^["']|["']$/g, "") || "";
+  return bearer || queryKey;
 };
 
 export const readSessionUser = async (request: NextRequest) => {
@@ -94,7 +96,7 @@ export const requireApiAuth = async (
     const key = await findActiveApiKey(bearer);
     if (!key) return { ok: false, response: unauthorized("Invalid API key") };
     if (!scopeAllows(key.scopes, needed)) return { ok: false, response: insufficient(needed) };
-    await touchApiKey(key.id);
+    void touchApiKey(key.id).catch(() => undefined);
     return {
       ok: true,
       actorType: "api_key",

@@ -1,4 +1,4 @@
-import { sql, sqlJson } from "@/app/lib/db";
+import { sql, sqlJson, sqlRead } from "@/app/lib/db";
 import { parseFlexibleDate } from "@/app/lib/scheduleDate";
 
 export const JOHNNY_ROTATION_STATE_KEY = "johnny_saturday_rotation";
@@ -111,7 +111,7 @@ const parseState = (raw: unknown): JohnnyRotationState => {
 
 export const loadJohnnyRotation = async (): Promise<JohnnyRotationState> => {
   try {
-    const result = await sql`SELECT payload FROM scheduler_state WHERE state_key = ${JOHNNY_ROTATION_STATE_KEY} LIMIT 1`;
+    const result = await sqlRead`SELECT payload FROM scheduler_state WHERE state_key = ${JOHNNY_ROTATION_STATE_KEY} LIMIT 1`;
     const payload = (result.rows[0] as { payload?: unknown } | undefined)?.payload;
     return payload ? parseState(payload) : { ...DEFAULT_JOHNNY_ROTATION, overrides: {} };
   } catch {
@@ -187,7 +187,7 @@ export const buildSaturdayJohnnyOccurrences = (
 };
 
 export const generateSaturdayJohnny = async (from: string, to: string): Promise<JohnnyOccurrence[]> => {
-  const state = await ensureJohnnyRotationStored();
+  const state = await loadJohnnyRotation();
   return buildSaturdayJohnnyOccurrences(state, from, to);
 };
 

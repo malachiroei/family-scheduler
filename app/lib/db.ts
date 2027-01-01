@@ -55,8 +55,8 @@ function createPostgresClient(url: string, label: string): PgClient {
   }
   console.log(`[db] ${label} pooled port:`, loggedPort);
   return postgres(connectionUrl, {
-    max: 1,
-    idle_timeout: 10,
+    max: 3,
+    idle_timeout: 20,
     connect_timeout: 4,
     prepare: false,
     connection: { statement_timeout: 5000 },
@@ -141,6 +141,27 @@ export function sql<T extends PgRow = PgRow>(
     return Promise.reject(new Error("Missing database configuration"));
   }
   return runSql<T>(client, strings, values);
+}
+
+/** One round-trip read. Skips the per-query BEGIN/set_config wrapper used by writes. */
+export function sqlRead<T extends PgRow = PgRow>(
+  strings: TemplateStringsArray,
+  ...values: SerializableParameter[]
+): Promise<{ rows: T[]; rowCount: number }> {
+  const client = getPostgres();
+  if (!client) {
+    return Promise.reject(new Error("Missing database configuration"));
+  }
+  return client(strings, ...values).then(
+    (result) => {
+      const rows = Array.from(result) as T[];
+      return { rows, rowCount: result.count };
+    },
+    (error: unknown) => {
+      logDbError(error);
+      throw error;
+    },
+  );
 }
 
 export function linkedSql<T extends PgRow = PgRow>(

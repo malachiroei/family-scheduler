@@ -315,10 +315,11 @@ export default function AccessSettingsPanel({ section = "access" }: { section?: 
           </div>
           <div className="space-y-1">
             <div className="text-[11px] font-bold text-slate-600">מפתחות API</div>
+            <p className="text-[11px] text-slate-500">אפשר כמה מפתחות פעילים יחד, למשל ל-Muse של רועי ול-Muse של סיון. ביטול מפתח אחד לא מבטל את האחרים.</p>
             <input
               value={keyName}
               onChange={(event) => setKeyName(event.target.value)}
-              placeholder='שם, למשל Gibbor או Sivan&apos;s Muse'
+              placeholder='שם, למשל רועי או סיון'
               className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
             />
             <div className="grid grid-cols-2 gap-2">

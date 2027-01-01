@@ -1,4 +1,4 @@
-import { sql } from "@/app/lib/db";
+import { sql, sqlRead } from "@/app/lib/db";
 import { randomToken, sha256Hex } from "@/app/lib/authCrypto";
 import { ensureAuthTables } from "@/app/lib/authStore";
 
@@ -79,15 +79,25 @@ export const revokeApiKey = async (id: string) => {
 };
 
 export const findActiveApiKey = async (raw: string) => {
-  await ensureAuthTables();
-  const keyHash = await hashApiKey(raw);
-  const result = await sql`
+  const token = raw.trim().replace(/^["']|["']$/g, "");
+  if (!token) return null;
+  const keyHash = await hashApiKey(token);
+  const lookup = () => sqlRead`
     SELECT id::text AS id, name, key_prefix, scopes, created_at, last_used_at, revoked_at
     FROM api_keys
     WHERE key_hash = ${keyHash} AND revoked_at IS NULL
     LIMIT 1
   `;
-  return asKey((result.rows[0] ?? {}) as Record<string, unknown>);
+  try {
+    const result = await lookup();
+    return asKey((result.rows[0] ?? {}) as Record<string, unknown>);
+  } catch (error) {
+    const code = String((error as { code?: string } | undefined)?.code ?? "");
+    if (code !== "42P01") throw error;
+    await ensureAuthTables();
+    const result = await lookup();
+    return asKey((result.rows[0] ?? {}) as Record<string, unknown>);
+  }
 };
 
 export const touchApiKey = async (id: string) => {

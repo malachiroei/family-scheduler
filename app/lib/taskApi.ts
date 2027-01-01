@@ -201,7 +201,7 @@ export const listTasks = async (filters: {
   includeArchived?: boolean;
 }) => {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date());
-  await archivePastOneOffs();
+  void archivePastOneOffs();
   const result = await sql<TaskRow>`
     SELECT id::text AS id, title, "date"::text AS date, metadata, end_time, location
     FROM schedule
