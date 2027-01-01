@@ -1,5 +1,6 @@
 import { sql, withDbTransaction } from "@/app/lib/db";
 import { hashPassword, verifyPassword } from "@/app/lib/passwordHash";
+import { looksLikePhone, normalizeIsraeliMobile } from "@/app/lib/phone";
 import {
   SESSION_TTL_SECONDS,
   randomToken,
@@ -10,7 +11,8 @@ import {
 
 export type FamilyUser = {
   id: string;
-  email: string;
+  email: string | null;
+  phone: string | null;
   role: "admin" | "member";
   display_name: string | null;
 };
@@ -33,7 +35,8 @@ export const ensureAuthTables = async () => {
   await sql`
     CREATE TABLE IF NOT EXISTS family_users (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      email TEXT NOT NULL UNIQUE,
+      email TEXT UNIQUE,
+      phone TEXT UNIQUE,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
       display_name TEXT,
@@ -65,6 +68,13 @@ export const ensureAuthTables = async () => {
     await sql`ALTER TABLE family_invites ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '48 hours')`;
   } catch (error) {
     console.warn("[auth] invite expiry default skipped", error instanceof Error ? error.message : error);
+  }
+  try {
+    await sql`ALTER TABLE family_users ADD COLUMN IF NOT EXISTS phone TEXT`;
+    await sql`ALTER TABLE family_users ALTER COLUMN email DROP NOT NULL`;
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS family_users_phone_key ON family_users (phone) WHERE phone IS NOT NULL`;
+  } catch (error) {
+    console.warn("[auth] phone column apply skipped", error instanceof Error ? error.message : error);
   }
   await sql`
     CREATE TABLE IF NOT EXISTS api_keys (
@@ -120,16 +130,21 @@ export const ensureAuthTables = async () => {
 const asUser = (row: Record<string, unknown> | undefined): FamilyUser | null => {
   if (!row) return null;
   const id = typeof row.id === "string" ? row.id : "";
-  const email = typeof row.email === "string" ? row.email : "";
+  const email = typeof row.email === "string" && row.email.trim() ? row.email : null;
+  const phone = typeof row.phone === "string" && row.phone.trim() ? row.phone : null;
   const role = row.role === "admin" ? "admin" : row.role === "member" ? "member" : null;
-  if (!id || !email || !role) return null;
+  if (!id || !role || (!email && !phone)) return null;
   return {
     id,
     email,
+    phone,
     role,
     display_name: typeof row.display_name === "string" ? row.display_name : null,
   };
 };
+
+export const userContactLabel = (user: Pick<FamilyUser, "email" | "phone" | "display_name">) =>
+  user.phone || user.email || user.display_name || "";
 
 export const countUsers = async () => {
   await ensureAuthTables();
@@ -140,9 +155,9 @@ export const countUsers = async () => {
 export const findUserByEmail = async (email: string) => {
   await ensureAuthTables();
   const result = await sql`
-    SELECT id::text AS id, email, role, display_name, password_hash
+    SELECT id::text AS id, email, phone, role, display_name, password_hash
     FROM family_users
-    WHERE lower(email) = lower(${email})
+    WHERE email IS NOT NULL AND lower(email) = lower(${email})
     LIMIT 1
   `;
   const row = result.rows[0] as Record<string, unknown> | undefined;
@@ -154,7 +169,7 @@ export const findUserByEmail = async (email: string) => {
 export const findUserById = async (id: string) => {
   await ensureAuthTables();
   const result = await sql`
-    SELECT id::text AS id, email, role, display_name
+    SELECT id::text AS id, email, phone, role, display_name
     FROM family_users
     WHERE id::text = ${id}
     LIMIT 1
@@ -173,15 +188,32 @@ export const createUser = async (input: {
   const result = await sql`
     INSERT INTO family_users (email, password_hash, role, display_name)
     VALUES (${input.email.trim().toLowerCase()}, ${passwordHash}, ${input.role}, ${input.displayName ?? null})
-    RETURNING id::text AS id, email, role, display_name
+    RETURNING id::text AS id, email, phone, role, display_name
   `;
   const user = asUser(result.rows[0] as Record<string, unknown> | undefined);
   if (!user) throw new Error("יצירת המשתמש נכשלה");
   return user;
 };
 
-export const authenticateUser = async (email: string, password: string) => {
-  const found = await findUserByEmail(email);
+export const findUserByPhone = async (phone: string) => {
+  await ensureAuthTables();
+  const normalized = normalizeIsraeliMobile(phone);
+  if (!normalized) return null;
+  const result = await sql`
+    SELECT id::text AS id, email, phone, role, display_name, password_hash
+    FROM family_users
+    WHERE phone = ${normalized}
+    LIMIT 1
+  `;
+  const row = result.rows[0] as Record<string, unknown> | undefined;
+  const user = asUser(row);
+  const passwordHash = typeof row?.password_hash === "string" ? row.password_hash : "";
+  return user && passwordHash ? { user, passwordHash } : null;
+};
+
+export const authenticateUser = async (identifier: string, password: string) => {
+  const trimmed = identifier.trim();
+  const found = looksLikePhone(trimmed) ? await findUserByPhone(trimmed) : await findUserByEmail(trimmed);
   if (!found) return null;
   const ok = await verifyPassword(password, found.passwordHash);
   return ok ? found.user : null;
@@ -209,7 +241,7 @@ export const loadSessionUser = async (claims: SessionClaims) => {
   await ensureAuthTables();
   const tokenHash = await sha256Hex(claims.sid);
   const result = await sql`
-    SELECT u.id::text AS id, u.email, u.role, u.display_name
+    SELECT u.id::text AS id, u.email, u.phone, u.role, u.display_name
     FROM family_sessions s
     JOIN family_users u ON u.id = s.user_id
     WHERE s.token_hash = ${tokenHash}
@@ -259,18 +291,22 @@ export const inviteIsOpen = async (code: string) => {
 
 export const registerWithInvite = async (input: {
   code: string;
-  email: string;
+  phone: string;
   password: string;
   displayName?: string | null;
-}): Promise<{ ok: true; user: FamilyUser } | { ok: false; code: "INVITE_GONE" | "EMAIL_TAKEN" }> => {
+}): Promise<{ ok: true; user: FamilyUser } | { ok: false; code: "INVITE_GONE" | "PHONE_TAKEN" | "INVALID_PHONE" }> => {
   await ensureAuthTables();
+  const phone = normalizeIsraeliMobile(input.phone);
+  if (!phone) return { ok: false, code: "INVALID_PHONE" };
   const codeHash = await sha256Hex(input.code.trim());
   const passwordHash = await hashPassword(input.password);
-  const email = input.email.trim().toLowerCase();
-  const displayName = (input.displayName ?? "").trim() || email.split("@")[0] || email;
+  const displayName = (input.displayName ?? "").trim() || phone;
 
   try {
     return await withDbTransaction(async (tx) => {
+      const existing = await tx`SELECT 1 FROM family_users WHERE phone = ${phone} LIMIT 1`;
+      if (existing.length) return { ok: false as const, code: "PHONE_TAKEN" as const };
+
       const claimed = await tx`
         UPDATE family_invites
         SET used_at = NOW()
@@ -282,9 +318,9 @@ export const registerWithInvite = async (input: {
       if (!claimed.length) return { ok: false as const, code: "INVITE_GONE" as const };
 
       const inserted = await tx`
-        INSERT INTO family_users (email, password_hash, role, display_name)
-        VALUES (${email}, ${passwordHash}, 'member', ${displayName})
-        RETURNING id::text AS id, email, role, display_name
+        INSERT INTO family_users (phone, password_hash, role, display_name)
+        VALUES (${phone}, ${passwordHash}, 'member', ${displayName})
+        RETURNING id::text AS id, email, phone, role, display_name
       `;
       const user = asUser(inserted[0] as Record<string, unknown> | undefined);
       if (!user) throw new Error("יצירת המשתמש נכשלה");
@@ -298,7 +334,7 @@ export const registerWithInvite = async (input: {
     });
   } catch (error) {
     const code = (error as { code?: string }).code;
-    if (code === "23505") return { ok: false, code: "EMAIL_TAKEN" };
+    if (code === "23505") return { ok: false, code: "PHONE_TAKEN" };
     throw error;
   }
 };
@@ -331,12 +367,13 @@ export const listFamilyUsers = async () => {
   await ensureAuthTables();
   const result = await sql<{
     id: string;
-    email: string;
+    email: string | null;
+    phone: string | null;
     role: string;
     display_name: string | null;
     created_at: string;
   }>`
-    SELECT id::text AS id, email, role, display_name, created_at::text AS created_at
+    SELECT id::text AS id, email, phone, role, display_name, created_at::text AS created_at
     FROM family_users
     ORDER BY created_at ASC
   `;

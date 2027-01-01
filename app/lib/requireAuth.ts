@@ -86,7 +86,7 @@ export const requireTasksAuth = async (
     ok: true,
     actorType: "session",
     actorId: user.id,
-    actorLabel: user.email,
+    actorLabel: user.phone || user.email || user.id,
     scopes: ["read", "write"],
     user,
   };

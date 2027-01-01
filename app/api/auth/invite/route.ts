@@ -3,6 +3,7 @@ import { authSecret } from "@/app/lib/authCrypto";
 import { createSession, INVITE_GONE_MESSAGE, inviteIsOpen, registerWithInvite } from "@/app/lib/authStore";
 import { applySessionCookie } from "@/app/lib/sessionCookie";
 import { clientIp, rateLimit, rateLimitResponse } from "@/app/lib/rateLimit";
+import { normalizeIsraeliMobile } from "@/app/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -26,19 +27,22 @@ export async function POST(request: NextRequest) {
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const code = typeof body.code === "string" ? body.code.trim() : "";
-  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const phoneRaw = typeof body.phone === "string" ? body.phone.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
-  const providedName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-  const displayName = providedName || email.split("@")[0] || email;
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+  const phone = normalizeIsraeliMobile(phoneRaw);
 
-  if (!code || !email.includes("@") || password.length < 8) {
-    return NextResponse.json({ error: "Invite, email, and password are required", code: "INVALID_INPUT" }, { status: 400 });
+  if (!code || !phone || password.length < 8) {
+    return NextResponse.json({ error: "יש להזין מספר נייד ישראלי וסיסמה של לפחות 8 תווים", code: "INVALID_INPUT" }, { status: 400 });
   }
 
-  const registered = await registerWithInvite({ code, email, password, displayName });
+  const registered = await registerWithInvite({ code, phone, password, displayName });
   if (!registered.ok && registered.code === "INVITE_GONE") return inviteGone();
+  if (!registered.ok && registered.code === "INVALID_PHONE") {
+    return NextResponse.json({ error: "מספר הנייד אינו תקין", code: "INVALID_PHONE" }, { status: 400 });
+  }
   if (!registered.ok) {
-    return NextResponse.json({ error: "Email already registered", code: "EMAIL_TAKEN" }, { status: 409 });
+    return NextResponse.json({ error: "מספר הנייד כבר רשום", code: "PHONE_TAKEN" }, { status: 409 });
   }
 
   const session = await createSession(registered.user);

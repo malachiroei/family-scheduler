@@ -11,11 +11,28 @@ type AuthFormProps = {
   submitLabel: string;
   extraFields?: React.ReactNode;
   showDisplayName?: boolean;
-  onSubmit: (values: { email: string; password: string; displayName: string }) => Promise<string | null>;
+  identifierLabel?: string;
+  identifierType?: "email" | "tel" | "text";
+  identifierInputMode?: "email" | "tel" | "text";
+  identifierAutoComplete?: string;
+  identifierPlaceholder?: string;
+  onSubmit: (values: { identifier: string; email: string; password: string; displayName: string }) => Promise<string | null>;
 };
 
-export default function AuthForm({ title, subtitle, submitLabel, extraFields, showDisplayName = true, onSubmit }: AuthFormProps) {
-  const [email, setEmail] = useState("");
+export default function AuthForm({
+  title,
+  subtitle,
+  submitLabel,
+  extraFields,
+  showDisplayName = true,
+  identifierLabel = "אימייל",
+  identifierType = "email",
+  identifierInputMode = "email",
+  identifierAutoComplete = "username",
+  identifierPlaceholder,
+  onSubmit,
+}: AuthFormProps) {
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState("");
@@ -25,7 +42,7 @@ export default function AuthForm({ title, subtitle, submitLabel, extraFields, sh
     event.preventDefault();
     setBusy(true);
     setError("");
-    const message = await onSubmit({ email, password, displayName });
+    const message = await onSubmit({ identifier, email: identifier, password, displayName });
     if (message) setError(message);
     setBusy(false);
   };
@@ -53,14 +70,16 @@ export default function AuthForm({ title, subtitle, submitLabel, extraFields, sh
           </label>
         )}
         <label className="block space-y-1">
-          <span className="text-xs font-bold text-slate-600">אימייל</span>
+          <span className="text-xs font-bold text-slate-600">{identifierLabel}</span>
           <input
-            type="email"
+            type={identifierType}
+            inputMode={identifierInputMode}
             required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
             className={AUTH_INPUT_CLASS}
-            autoComplete="username"
+            autoComplete={identifierAutoComplete}
+            placeholder={identifierPlaceholder}
           />
         </label>
         <label className="block space-y-1">

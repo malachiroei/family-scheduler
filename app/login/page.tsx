@@ -22,6 +22,10 @@ function LoginForm() {
       subtitle={needsSetup ? "עדיין אין חשבון מנהל. עברו קודם להגדרה הראשונית." : "רק בני המשפחה עם חשבון יכולים להיכנס."}
       submitLabel="כניסה"
       showDisplayName={false}
+      identifierLabel="נייד או אימייל"
+      identifierType="text"
+      identifierInputMode="text"
+      identifierPlaceholder="05X-XXXXXXX או אימייל"
       extraFields={
         needsSetup ? (
           <a href="/setup" className="block text-sm font-bold text-indigo-700">
@@ -29,11 +33,11 @@ function LoginForm() {
           </a>
         ) : null
       }
-      onSubmit={async ({ email, password }) => {
+      onSubmit={async ({ identifier, password }) => {
         const res = await fetch("/api/auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password }),
+          body: JSON.stringify({ identifier, email: identifier, password }),
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) return data.error || "הכניסה נכשלה";

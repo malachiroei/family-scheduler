@@ -15,11 +15,15 @@ export async function POST(request: NextRequest) {
   }
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-  const email = typeof body.email === "string" ? body.email.trim() : "";
+  const identifier =
+    (typeof body.identifier === "string" && body.identifier.trim()) ||
+    (typeof body.phone === "string" && body.phone.trim()) ||
+    (typeof body.email === "string" && body.email.trim()) ||
+    "";
   const password = typeof body.password === "string" ? body.password : "";
-  const user = await authenticateUser(email, password);
+  const user = await authenticateUser(identifier, password);
   if (!user) {
-    return NextResponse.json({ error: "Invalid email or password", code: "INVALID_CREDENTIALS" }, { status: 401 });
+    return NextResponse.json({ error: "Invalid phone, email, or password", code: "INVALID_CREDENTIALS" }, { status: 401 });
   }
   const session = await createSession(user);
   return applySessionCookie(NextResponse.json({ ok: true, user }), session.cookie);

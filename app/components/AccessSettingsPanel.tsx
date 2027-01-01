@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatIsraeliMobile } from "@/app/lib/phone";
 
 type ApiKeyRow = {
   id: string;
@@ -18,7 +19,8 @@ type InviteRow = {
 
 type UserRow = {
   id: string;
-  email: string;
+  email: string | null;
+  phone: string | null;
   role: "admin" | "member";
   display_name: string | null;
   created_at: string;
@@ -170,7 +172,7 @@ export default function AccessSettingsPanel() {
             {users.map((user) => (
               <div key={user.id} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
                 <span>
-                  {user.display_name || "ללא שם"} · {user.email} · {user.role === "admin" ? "מנהל" : "בן משפחה"} · {formatWhen(user.created_at)}
+                  {user.display_name || "ללא שם"} · {user.phone ? formatIsraeliMobile(user.phone) : user.email || "ללא פרטי קשר"} · {user.role === "admin" ? "מנהל" : "בן משפחה"} · {formatWhen(user.created_at)}
                 </span>
                 {user.role !== "admin" && (
                   <button type="button" className="font-bold text-rose-700" onClick={() => void removeUser(user.id)}>

@@ -35,14 +35,19 @@ export default function InvitePage({ params }: { params: Promise<{ code: string 
       subtitle="החשבון נוצר רק עם קישור הזמנה מהמנהל. הקישור תקף לשימוש אחד."
       submitLabel="יצירת חשבון"
       showDisplayName={false}
-      onSubmit={async ({ email, password }) => {
+      identifierLabel="מספר נייד"
+      identifierType="tel"
+      identifierInputMode="tel"
+      identifierAutoComplete="tel"
+      identifierPlaceholder="05X-XXXXXXX"
+      onSubmit={async ({ identifier, password }) => {
         const res = await fetch("/api/auth/invite", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, email, password }),
+          body: JSON.stringify({ code, phone: identifier, password }),
         });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        if (res.status === 410 || res.status === 400) {
+        if (res.status === 410) {
           setOpen(false);
           return GONE_MESSAGE;
         }
