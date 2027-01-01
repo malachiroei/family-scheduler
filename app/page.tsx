@@ -2102,6 +2102,10 @@ export default function FamilyScheduler() {
   const smartImportFileRef = useRef<HTMLInputElement | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'family' | 'access' | 'advanced' | 'help'>('family');
+  const [sessionRole, setSessionRole] = useState<'admin' | 'member' | null>(null);
+  const [includeInviteInShare, setIncludeInviteInShare] = useState(false);
+  const [inviteShareFor, setInviteShareFor] = useState('');
+  const [shareInstallBusy, setShareInstallBusy] = useState(false);
   const [boardSearch, setBoardSearch] = useState('');
   const [showMonthView, setShowMonthView] = useState(false);
   const [monthTasks, setMonthTasks] = useState<Array<{ id: string; date: string; time: string; title: string; child: string }>>([]);
@@ -2495,6 +2499,16 @@ export default function FamilyScheduler() {
       clearInterval(timer);
     };
   }, [showSettingsModal, refreshPresenceUsers]);
+
+  useEffect(() => {
+    if (!showSettingsModal) return;
+    void fetch('/api/auth/me', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data: { user?: { role?: 'admin' | 'member' } }) => {
+        setSessionRole(data.user?.role === 'admin' ? 'admin' : data.user?.role === 'member' ? 'member' : null);
+      })
+      .catch(() => setSessionRole(null));
+  }, [showSettingsModal]);
 
   useEffect(() => {
     if (!pushUserName) {
@@ -3701,13 +3715,38 @@ export default function FamilyScheduler() {
   const shareInstallLinkOnWhatsApp = async () => {
     const url = window.location.origin;
     const title = branding.app_title || 'הלו״ז המשפחתי שלנו';
-    const text = [
+    const lines = [
       'היי! הנה הקישור ללוח הזמנים המשפחתי שלנו:',
       '',
       'כדי להתקין כאפליקציה בנייד:',
       "באייפון: לוחצים על כפתור השיתוף (ריבוע עם חץ) ⭢ 'הוסף למסך הבית'",
       "באנדרואיד: לוחצים על 3 הנקודות בדפדפן ⭢ 'התקן אפליקציה' / 'הוסף למסך הבית'",
-    ].join('\n');
+    ];
+    if (sessionRole === 'admin' && includeInviteInShare) {
+      setShareInstallBusy(true);
+      try {
+        const res = await fetch('/api/auth/invites', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ intendedFor: inviteShareFor.trim() || null }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          setApiError(data.error || 'יצירת קישור ההזמנה נכשלה');
+          return;
+        }
+        const inviteUrl = `${window.location.origin}${data.url}`;
+        lines.push(
+          '',
+          inviteShareFor.trim() ? `קישור הזמנה עבור ${inviteShareFor.trim()} (בתוקף ל-7 ימים):` : 'קישור הזמנה ליצירת חשבון (בתוקף ל-7 ימים):',
+          inviteUrl,
+          'כל מי שיש לו את קישור ההזמנה יכול ליצור חשבון.',
+        );
+      } finally {
+        setShareInstallBusy(false);
+      }
+    }
+    const text = lines.join('\n');
 
     const shareFile = await fileFromBrandingIcon(branding.app_icon);
     const shareData: ShareData = { title, text, url };
@@ -6537,12 +6576,41 @@ export default function FamilyScheduler() {
             </button>
 
             <div className="space-y-1.5">
+              {sessionRole === 'admin' && (
+                <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                  <label className="flex items-center gap-2 text-sm font-bold text-amber-900">
+                    <input
+                      type="checkbox"
+                      checked={includeInviteInShare}
+                      onChange={(event) => setIncludeInviteInShare(event.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    כלול קישור הזמנה
+                  </label>
+                  {includeInviteInShare && (
+                    <>
+                      <select
+                        value={inviteShareFor}
+                        onChange={(event) => setInviteShareFor(event.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">למי ההזמנה (אופציונלי)</option>
+                        {roster.members.map((member) => (
+                          <option key={`share-invite-${member.key}`} value={member.name}>{member.name}</option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-amber-800">כל מי שיש לו את קישור ההזמנה יכול ליצור חשבון. הקישור בתוקף ל-7 ימים.</p>
+                    </>
+                  )}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => { void shareInstallLinkOnWhatsApp(); }}
-                className="w-full flex items-center justify-center gap-2 bg-[#25D366] text-white font-bold border border-[#1ebe5a] px-4 py-2 rounded-lg shadow-sm hover:bg-[#1ebe5a] transition"
+                disabled={shareInstallBusy}
+                className="w-full flex items-center justify-center gap-2 bg-[#25D366] text-white font-bold border border-[#1ebe5a] px-4 py-2 rounded-lg shadow-sm hover:bg-[#1ebe5a] transition disabled:opacity-60"
               >
-                <Share2 size={18} /> שתף קישור להתקנה בוואטסאפ
+                <Share2 size={18} /> {shareInstallBusy ? 'יוצר קישור הזמנה...' : 'שתף קישור להתקנה בוואטסאפ'}
               </button>
               <button
                 type="button"
