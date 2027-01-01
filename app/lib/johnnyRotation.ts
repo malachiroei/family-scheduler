@@ -136,8 +136,11 @@ export const ensureJohnnyRotationStored = async () => {
   return current;
 };
 
-export const generateSaturdayJohnny = async (from: string, to: string): Promise<JohnnyOccurrence[]> => {
-  const state = await ensureJohnnyRotationStored();
+export const buildSaturdayJohnnyOccurrences = (
+  state: JohnnyRotationState,
+  from: string,
+  to: string,
+): JohnnyOccurrence[] => {
   const start = parseFlexibleDate(from);
   const end = parseFlexibleDate(to);
   if (!start || !end || start > end) return [];
@@ -181,6 +184,11 @@ export const generateSaturdayJohnny = async (from: string, to: string): Promise<
     saturday = addDaysIso(saturday, 7);
   }
   return out;
+};
+
+export const generateSaturdayJohnny = async (from: string, to: string): Promise<JohnnyOccurrence[]> => {
+  const state = await ensureJohnnyRotationStored();
+  return buildSaturdayJohnnyOccurrences(state, from, to);
 };
 
 export const updateJohnnyOccurrence = async (id: string, patch: { child?: string | null; skip?: boolean }) => {

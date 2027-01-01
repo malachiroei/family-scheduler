@@ -14,6 +14,7 @@ import { sendPushToAll, sendPushToParents } from "@/app/lib/push";
 import { fallbackRoster, isPlaceholderMemberName, looksLikeMemberId, type FamilyRoster } from "@/app/lib/familyMembers";
 import { loadFamilyRoster, peekFamilyRoster } from "@/app/lib/familyRosterStore";
 import { parseFlexibleDate, weekdayIndexUtc } from "@/app/lib/scheduleDate";
+import { isPastOneOff } from "@/app/lib/taskFields";
 import { dateForWeekdayInRange, parseHebrewScheduleRange, parseWeeklyScheduleMessage } from "@/app/lib/weeklyScheduleParse";
 import { inferNotificationCategory, sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { resolveGeminiApiKey } from "@/app/lib/llmKeys";
@@ -779,20 +780,24 @@ async function handleGet(request: NextRequest) {
       return NextResponse.json({ error: tableStatus.error }, { status: 500 });
     }
 
-    await archivePastOneOffs();
-
     // One week (or the caller's range) plus recurring templates. Not the full history.
     const range = scheduleReadRange(request);
-    const result = await sql`
-      SELECT id, title, "date", metadata
-      FROM schedule
-      WHERE (
-        left("date"::text, 10) >= ${range.start}
-        AND left("date"::text, 10) <= ${range.end}
-      )
-      OR COALESCE(metadata->>'isRecurring', '') IN ('true', '1')
-      ORDER BY "date" ASC, COALESCE(metadata->>'time', '00:00') ASC
-    `;
+    // Archive, the week query, and Saturday Johnny are independent. Run them together
+    // so the first calendar paint is not a serial DB waterfall.
+    const [, result, johnny] = await Promise.all([
+      archivePastOneOffs(),
+      sql`
+        SELECT id, title, "date", metadata
+        FROM schedule
+        WHERE (
+          left("date"::text, 10) >= ${range.start}
+          AND left("date"::text, 10) <= ${range.end}
+        )
+        OR COALESCE(metadata->>'isRecurring', '') IN ('true', '1')
+        ORDER BY "date" ASC, COALESCE(metadata->>'time', '00:00') ASC
+      `,
+      generateSaturdayJohnny(range.start, range.end),
+    ]);
     debugScheduleLog("DB Action Success:", result.rowCount);
 
     const rows = result.rows;
@@ -843,11 +848,11 @@ async function handleGet(request: NextRequest) {
       };
     }).filter((event) => {
       if (event.archived) return false;
+      if (isPastOneOff(event.date, event.isRecurring)) return false;
       const saturdayJohnny = event.dayIndex === 6 && /ג׳וני|ג'וני/.test(String(event.title || "")) && event.isRecurring;
       return !saturdayJohnny;
     });
 
-    const johnny = await generateSaturdayJohnny(range.start, range.end);
     for (const item of johnny) {
       events.push({
         id: item.id,

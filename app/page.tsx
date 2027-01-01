@@ -791,7 +791,7 @@ const applyActivityDetailToDraftEvents = (events: AiEvent[], detail: string): Ai
 };
 
 /** Generous enough for a serverless cold start + DB connect, short enough to never hang forever. */
-const SCHEDULE_FETCH_TIMEOUT_MS = 6000;
+const SCHEDULE_FETCH_TIMEOUT_MS = 12000;
 const SCHEDULE_IDB_NAME = 'family-scheduler';
 const SCHEDULE_IDB_STORE = 'kv';
 
@@ -2063,6 +2063,7 @@ export default function FamilyScheduler() {
     [initialWeekKey]: createWeekDays(initialWeekStart, false, [], { skipDefaultRecurringTemplates: true }),
   }));
   const [scheduleLoadedWeekKey, setScheduleLoadedWeekKey] = useState<string | null>(null);
+  const scheduleLoadedWeekKeyRef = useRef<string | null>(null);
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
   const [editingEvent, setEditingEvent] = useState<{
     sourceWeekKey: string;
@@ -2164,10 +2165,9 @@ export default function FamilyScheduler() {
   const weekKey = toIsoDate(weekStart);
   const days = weeksData[weekKey] ?? [];
   const todayIso = toIsoDate(new Date());
-  // The blocking spinner is only for the very first load, while the board is still completely empty.
-  // Week switches and background refreshes keep the board visible (see isSyncingSchedule).
-  const boardIsEmpty = days.every((day) => day.events.length === 0);
-  const showScheduleLoading = isHydrated && scheduleLoadedWeekKey === null && !scheduleLoadError && boardIsEmpty;
+  // Hide the board until the first /api/schedule response so cache, builtin Johnny,
+  // and later Postgres rows never appear as a partial week.
+  const showScheduleLoading = scheduleLoadedWeekKey === null && !scheduleLoadError;
   const isSyncingSchedule = isHydrated && !showScheduleLoading && scheduleLoadedWeekKey !== weekKey && !scheduleLoadError;
   const isShowingAll = selectedChildFilters.length === 0;
   const toggleChildFilter = (childKey: BaseChildKey) => {
@@ -2550,7 +2550,7 @@ export default function FamilyScheduler() {
         if (raw) {
           const parsed = JSON.parse(raw) as PersistedStatePayload;
           const normalized = normalizePersistedState(parsed, initialWeekStart);
-          if (!cancelled) {
+          if (!cancelled && !scheduleLoadedWeekKeyRef.current) {
             setWeekStart(initialWeekStart);
             setRecurringTemplates(normalized.recurringTemplates);
             setWeeksData(normalized.weeksData);
@@ -2568,7 +2568,7 @@ export default function FamilyScheduler() {
         const response = await fetch(toApiUrl('/api/state'), { cache: 'no-store', signal: controller.signal });
         if (response.ok) {
           const payload = await response.json() as { state?: PersistedStatePayload };
-          if (payload?.state && !cancelled) {
+          if (payload?.state && !cancelled && !scheduleLoadedWeekKeyRef.current) {
             const normalized = normalizePersistedState(payload.state, initialWeekStart);
             setWeekStart(initialWeekStart);
             setRecurringTemplates(normalized.recurringTemplates);
@@ -3690,6 +3690,8 @@ export default function FamilyScheduler() {
         clearTimeout(scheduleRetryTimerRef.current);
         scheduleRetryTimerRef.current = null;
       }
+      scheduleLoadedWeekKeyRef.current = targetWeekKey;
+      setScheduleLoadedWeekKey(targetWeekKey);
       return true;
     } catch (error) {
       console.error('[API] GET /api/schedule client failed', error);
@@ -3703,12 +3705,14 @@ export default function FamilyScheduler() {
           scheduleRetryTimerRef.current = null;
           void refetchEventsFromDatabase(targetWeekStart, { attempt: attempt + 1 });
         }, 4000 * (attempt + 1));
+        return false;
       }
+      const loadedKey = toIsoDate(targetWeekStart);
+      scheduleLoadedWeekKeyRef.current = loadedKey;
+      setScheduleLoadedWeekKey(loadedKey);
       return false;
     } finally {
       clearTimeout(timeoutId);
-      // Always leave the loading state, on success, error and timeout alike.
-      setScheduleLoadedWeekKey(toIsoDate(targetWeekStart));
     }
   };
 
@@ -4404,11 +4408,7 @@ export default function FamilyScheduler() {
   };
 
   useEffect(() => {
-    if (!isHydrated) {
-      return;
-    }
-
-    console.log('[UI] auto refetch trigger', { weekKey, isHydrated });
+    console.log('[UI] auto refetch trigger', { weekKey });
 
     if (autoRefetchInFlightRef.current && autoRefetchWeekKeyRef.current === weekKey) {
       return;
@@ -4422,7 +4422,7 @@ export default function FamilyScheduler() {
       .finally(() => {
         autoRefetchInFlightRef.current = false;
       });
-  }, [weekKey, isHydrated]);
+  }, [weekKey]);
 
   useLayoutEffect(() => {
     if (!isHydrated || days.length === 0 || showScheduleLoading) {
@@ -5730,20 +5730,10 @@ export default function FamilyScheduler() {
     <div
       ref={scheduleShellRef}
       id="app-scroll-root"
-      className="print-scheduler-shell h-dvh overscroll-y-none overflow-y-auto bg-[#f8fafc] px-3 pt-12 pb-20 md:px-4 md:pt-14 md:pb-24 dir-rtl"
+      className="print-scheduler-shell h-dvh w-full max-w-full overflow-x-hidden overflow-y-auto overscroll-y-none bg-[#f8fafc] px-3 pt-3 pb-20 md:px-4 md:pt-4 md:pb-24 dir-rtl"
       dir="rtl"
     >
-      <button
-        type="button"
-        onClick={() => { void handleManualRefresh(); }}
-        disabled={isRefreshing}
-        className="fixed top-5 right-5 md:top-6 md:right-6 z-40 h-9 rounded-full bg-white border border-slate-200 text-slate-700 shadow-lg hover:bg-slate-50 transition print:hidden flex items-center justify-center gap-1.5 px-3 disabled:opacity-60 disabled:cursor-not-allowed"
-        aria-label="רענן"
-      >
-        <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
-        <span className="text-xs font-bold">רענן</span>
-      </button>
-      <div className="max-w-6xl mx-auto mb-4 pb-4 print:hidden">
+      <div className="max-w-6xl mx-auto mb-3 w-full min-w-0 print:hidden">
         {pendingReminderConfirmation && (
           <div className="mb-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3 flex items-center justify-between gap-3">
             <div className="text-sm text-indigo-900 font-semibold">
@@ -5759,14 +5749,43 @@ export default function FamilyScheduler() {
             </button>
           </div>
         )}
-        <div className="flex flex-col items-center gap-3">
-          <div className="flex items-center justify-center gap-2 px-2">
-            <AppIconView icon={branding.app_icon} size={40} className="shadow-sm border border-slate-200" />
-            <h1 className="text-xl sm:text-2xl font-black text-slate-800 tracking-tight text-center">
+        <div className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            className="h-10 w-10 shrink-0 rounded-full bg-slate-800 text-white shadow-md hover:bg-slate-700 transition flex items-center justify-center"
+            aria-label="פתח הגדרות"
+          >
+            <Settings size={17} />
+          </button>
+          <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5 px-0.5">
+            <AppIconView icon={branding.app_icon} size={32} className="shrink-0 shadow-sm border border-slate-200" />
+            <h1 className="min-w-0 truncate text-sm sm:text-2xl font-black text-slate-800 tracking-tight text-center">
               {branding.app_title}
             </h1>
           </div>
-          <div className="inline-flex max-w-full items-center gap-1 rounded-full bg-white border border-slate-200 shadow-sm p-1">
+          <button
+            type="button"
+            onClick={() => { void handleManualRefresh(); }}
+            disabled={isRefreshing}
+            className="h-9 shrink-0 rounded-full bg-white border border-slate-200 text-slate-700 shadow-sm hover:bg-slate-50 transition print:hidden flex items-center justify-center gap-1 px-2 sm:px-3 disabled:opacity-60 disabled:cursor-not-allowed"
+            aria-label="רענן"
+          >
+            <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+            <span className="hidden text-xs font-bold sm:inline">רענן</span>
+          </button>
+          <button
+            type="button"
+            onClick={switchDeviceUser}
+            className="h-9 min-w-[3.25rem] max-w-[5.75rem] sm:max-w-[9.5rem] shrink-0 truncate rounded-full border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            aria-label="החלף משתמש במכשיר זה"
+            title="החלף משתמש במכשיר זה"
+          >
+            {pushProfileLabel || 'בחרו משתמש'}
+          </button>
+        </div>
+        <div className="mt-3 flex justify-center">
+          <div className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-white border border-slate-200 shadow-sm p-1">
             <button
               type="button"
               onClick={() => shiftWeek(-1)}
@@ -5775,7 +5794,7 @@ export default function FamilyScheduler() {
             >
               <ChevronRight size={20} />
             </button>
-            <div className="px-3 sm:px-6 text-center text-slate-800 font-extrabold text-lg sm:text-xl tracking-tight whitespace-nowrap">
+            <div className="min-w-0 px-1 sm:px-6 text-center text-slate-800 font-extrabold text-sm sm:text-xl tracking-tight">
               <bdi dir="ltr">{weekRangeStartLabel} – {weekRangeEndLabel}</bdi>
             </div>
             <button
@@ -5790,21 +5809,13 @@ export default function FamilyScheduler() {
         </div>
       </div>
 
-      <div className="max-w-6xl mx-auto mb-2 bg-white border border-slate-200 rounded-2xl p-2 shadow-sm print:hidden space-y-2">
-        <div className="rounded-2xl bg-white border border-slate-200 p-2.5 shadow-sm flex flex-wrap items-center justify-center gap-3">
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              className="h-9 w-9 rounded-full bg-slate-800 text-white shadow-md hover:bg-slate-700 transition flex items-center justify-center"
-              aria-label="פתח הגדרות"
-            >
-              <Settings size={17} />
-            </button>
+      <div className="max-w-6xl mx-auto mb-2 w-full min-w-0 bg-white border border-slate-200 rounded-2xl p-2 shadow-sm print:hidden space-y-2">
+        <div className="rounded-2xl bg-white border border-slate-200 p-2.5 shadow-sm flex w-full min-w-0 flex-col gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setShowUpcomingListModal(true)}
-              className="h-9 w-9 rounded-full bg-indigo-600 text-white shadow-md hover:bg-indigo-700 transition flex items-center justify-center"
+              className="h-9 w-9 shrink-0 rounded-full bg-indigo-600 text-white shadow-md hover:bg-indigo-700 transition flex items-center justify-center"
               aria-label="כל המשימות מהמסד"
             >
               <ClipboardList size={17} />
@@ -5812,7 +5823,7 @@ export default function FamilyScheduler() {
             <button
               type="button"
               onClick={() => smartImportFileRef.current?.click()}
-              className="h-9 px-2.5 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              className="h-9 shrink-0 px-2.5 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
               ייבוא לוח
             </button>
@@ -5831,7 +5842,7 @@ export default function FamilyScheduler() {
                   })
                   .catch(() => setMonthTasks([]));
               }}
-              className="h-9 px-2.5 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              className="h-9 shrink-0 px-2.5 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
               חודש
             </button>
@@ -5839,7 +5850,7 @@ export default function FamilyScheduler() {
               value={boardSearch}
               onChange={(event) => setBoardSearch(event.target.value)}
               placeholder="חיפוש בלוח"
-              className="h-9 min-w-[8rem] flex-1 rounded-full border border-slate-300 px-3 text-xs"
+              className="h-9 min-w-0 flex-1 basis-[8.5rem] rounded-full border border-slate-300 px-3 text-xs"
             />
             <input
               ref={smartImportFileRef}
@@ -5879,16 +5890,8 @@ export default function FamilyScheduler() {
                 })();
               }}
             />
-            <button
-              type="button"
-              onClick={switchDeviceUser}
-              className="max-w-[9.5rem] truncate rounded-full border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-              aria-label="החלף משתמש במכשיר זה"
-              title="החלף משתמש במכשיר זה"
-            >
-              {pushProfileLabel || 'בחרו משתמש'}
-            </button>
           </div>
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-center gap-2">
           {(Object.keys(roster.baseChildrenConfig) as BaseChildKey[]).map((childKey) => {
             const config = memberVisual(childKey);
             const isActive = selectedChildFilters.includes(childKey);
@@ -5899,7 +5902,7 @@ export default function FamilyScheduler() {
                 aria-pressed={isActive}
                 onClick={() => toggleChildFilter(childKey)}
                 title={isActive ? 'לחצו שוב להסרה מהסינון' : `הוסף את ${config.name} לסינון`}
-                className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 shadow-sm transition ${
+                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-sm transition ${
                   isActive
                     ? 'bg-slate-800 border-slate-800 ring-2 ring-offset-1 ring-slate-400'
                     : isShowingAll
@@ -5916,7 +5919,7 @@ export default function FamilyScheduler() {
             type="button"
             aria-pressed={isShowingAll}
             onClick={() => setSelectedChildFilters([])}
-            className={`rounded-xl border px-3 py-2 text-sm font-bold shadow-sm transition ${
+            className={`rounded-xl border px-2.5 py-1.5 sm:px-3 sm:py-2 text-sm font-bold shadow-sm transition ${
               isShowingAll
                 ? 'bg-indigo-600 border-indigo-600 text-white'
                 : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -5924,6 +5927,7 @@ export default function FamilyScheduler() {
           >
             הצג הכל
           </button>
+          </div>
         </div>
 
       </div>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-scheduler-v28';
+const CACHE_NAME = 'family-scheduler-v29';
 /** Same origin as the registered app (localhost or production) — avoids CORS when SW calls the API. */
 const apiUrl = (path) => {
   const normalized = path.startsWith('/') ? path : `/${path}`;
