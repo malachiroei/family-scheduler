@@ -339,6 +339,9 @@ const targetsForKind = (kind: IbbaLeagueKind | null): Target[] => {
 };
 
 export async function POST(request: NextRequest) {
+  const { requireFamilySession } = await import("@/app/lib/requireAuth");
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   const upload = await readUploadBuffer(request);
   if (!upload || !isSpreadsheetUpload(upload.fileName)) {
     return NextResponse.json(

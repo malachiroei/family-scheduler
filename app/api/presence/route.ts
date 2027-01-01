@@ -3,6 +3,7 @@ import { sql } from "@/app/lib/db";
 import { ensurePushTables } from "@/app/lib/push";
 import { type FamilyRoster } from "@/app/lib/familyMembers";
 import { loadFamilyRoster, peekFamilyRoster } from "@/app/lib/familyRosterStore";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 type AllowedUser = string;
 
@@ -52,7 +53,9 @@ const normalizeAllowedUser = (value: unknown, roster: FamilyRoster): AllowedUser
   }
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     await ensurePushTables();
     await ensurePresenceTable();
@@ -121,6 +124,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     await ensurePushTables();
     await ensurePresenceTable();

@@ -14,6 +14,7 @@ import { parseFlexibleDate, weekdayIndexUtc } from "@/app/lib/scheduleDate";
 import { dateForWeekdayInRange, parseHebrewScheduleRange, parseWeeklyScheduleMessage } from "@/app/lib/weeklyScheduleParse";
 import { inferNotificationCategory, sharedNotificationCategory } from "@/app/lib/notificationCategory";
 import { resolveGeminiApiKey } from "@/app/lib/llmKeys";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -726,6 +727,8 @@ const scheduleReadRange = (request: NextRequest): { start: string; end: string }
 };
 
 export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     return await withDbTimeout(handleGet(request), DB_TIMEOUT_MS);
   } catch (error) {
@@ -818,6 +821,8 @@ async function handleGet(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     console.log('[API] PUT /api/schedule');
     const parsedBody = await tryParseJsonBody(request);
@@ -852,6 +857,8 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     console.log('[API] DELETE /api/schedule');
     const tableStatus = await ensureScheduleTableReady();
@@ -956,6 +963,8 @@ export async function DELETE(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const tableStatus = await ensureScheduleTableReady();
     if (!tableStatus.ok) {
@@ -1086,6 +1095,8 @@ const normalizeModel = (value: unknown, fallback: SupportedModel): SupportedMode
 };
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   console.log('[API] POST /api/schedule');
 
   try {

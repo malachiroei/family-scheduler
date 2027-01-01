@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { defaultAppBranding } from "@/app/lib/appBranding";
 import { fallbackRoster, type FamilyRole, type StoredFamilyMember } from "@/app/lib/familyMembers";
 import { loadAppBranding, loadFamilyRoster, publicRosterPayload, saveFamilyRoster } from "@/app/lib/familyRosterStore";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const [roster, branding] = await Promise.all([loadFamilyRoster(), loadAppBranding()]);
     return NextResponse.json({ ok: true, ...publicRosterPayload(roster), branding });
@@ -21,6 +24,8 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const rawMembers = Array.isArray(body.members) ? body.members : [];

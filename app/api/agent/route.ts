@@ -749,6 +749,9 @@ const buildQuestion = (draft: Draft, missing: string[], suggestedChild: Child | 
 /* ---------- handler ---------- */
 
 export async function POST(request: NextRequest) {
+  const { requireFamilySession } = await import("@/app/lib/requireAuth");
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const text = typeof body.text === "string" ? body.text.trim() : "";

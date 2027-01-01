@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendUpcomingTaskReminders } from "@/app/lib/push";
+import { cronAuthorized, readSessionUser } from "@/app/lib/requireAuth";
 
 export const maxDuration = 30;
 export const dynamic = "force-dynamic";
@@ -19,42 +20,15 @@ const withDeadline = <T>(promise: Promise<T>, ms: number): Promise<T> => {
   });
 };
 
-const isAuthorizedCron = (request: NextRequest) => {
-  const expected = process.env.CRON_SECRET?.trim();
-  if (!expected) {
-    console.warn("[NOTIFICATIONS_CHECK] CRON_SECRET is not configured; allowing request");
-    return true;
-  }
-
-  const isClientFallback = request.nextUrl.searchParams.get("client") === "1";
-  if (isClientFallback) {
-    const host = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
-    const origin = request.headers.get("origin") || "";
-    const referer = request.headers.get("referer") || "";
-    const sameOriginByOrigin = host && origin === `https://${host}`;
-    let sameOriginByReferer = false;
-    if (host && referer) {
-      try {
-        const refererHost = new URL(referer).host;
-        sameOriginByReferer = refererHost === host;
-      } catch {
-        sameOriginByReferer = false;
-      }
-    }
-
-    if (sameOriginByOrigin || sameOriginByReferer) {
-      return true;
-    }
-  }
-
-  const authHeader = request.headers.get("authorization") || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  return token === expected;
+const isAuthorizedCron = async (request: NextRequest) => {
+  if (cronAuthorized(request)) return true;
+  const user = await readSessionUser(request);
+  return Boolean(user);
 };
 
 const runCheck = async (request: NextRequest) => {
   try {
-    if (!isAuthorizedCron(request)) {
+    if (!(await isAuthorizedCron(request))) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

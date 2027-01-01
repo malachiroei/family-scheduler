@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendPushToAll, sendPushToEndpoint } from "@/app/lib/push";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 /**
  * Test push. With `{ endpoint }` in the body it is delivered only to that (the current) device;
@@ -7,6 +8,8 @@ import { sendPushToAll, sendPushToEndpoint } from "@/app/lib/push";
  * Failures return the exact reason / HTTP status reported by web-push so the UI can show it.
  */
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = await request.json().catch(() => ({}));
     const endpoint = typeof body?.endpoint === "string" ? body.endpoint.trim() : "";

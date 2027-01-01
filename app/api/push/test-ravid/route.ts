@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { sql } from "@/app/lib/db";
 import { ensurePushTables, sendPushToEndpoint } from "@/app/lib/push";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 type EndpointRow = {
   endpoint: string;
@@ -22,6 +23,8 @@ const resolveTargetChild = async (request: NextRequest) => {
 };
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     await ensurePushTables();
 

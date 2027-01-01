@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { appendChatMessages, clearChatMessages, loadAgentHistory } from "@/app/lib/agentHistoryStore";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -7,7 +8,9 @@ export const revalidate = 0;
 const NO_STORE = { "Cache-Control": "no-store, max-age=0" };
 
 /** The shared conversation (same on every device). Falls back to rebuilt/example history on first use. */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const history = await loadAgentHistory();
     return NextResponse.json({ ok: true, ...history }, { headers: NO_STORE });
@@ -19,6 +22,8 @@ export async function GET() {
 
 /** Appends messages from a device to the shared conversation: body `{ append: Msg[] }`. */
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = (await request.json().catch(() => ({}))) as { append?: unknown };
     const incoming = Array.isArray(body.append) ? body.append.slice(0, 60) : [];
@@ -31,7 +36,9 @@ export async function POST(request: NextRequest) {
 }
 
 /** Clears the shared conversation on every device. */
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     await clearChatMessages();
     return NextResponse.json({ ok: true, origin: "empty", messages: [] }, { headers: NO_STORE });

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/app/lib/db";
 import { ensurePushTables } from "@/app/lib/push";
+import { cronAuthorized, readSessionUser } from "@/app/lib/requireAuth";
 
 type SubscriptionRow = {
   endpoint: string;
@@ -11,15 +12,10 @@ type SubscriptionRow = {
   updated_at: string | null;
 };
 
-const isAuthorized = (request: NextRequest) => {
-  const expected = process.env.CRON_SECRET?.trim();
-  if (!expected) {
-    return true;
-  }
-
-  const authHeader = request.headers.get("authorization") || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  return token === expected;
+const isAuthorized = async (request: NextRequest) => {
+  if (cronAuthorized(request)) return true;
+  const user = await readSessionUser(request);
+  return user?.role === "admin";
 };
 
 const endpointPreview = (value: string) => {
@@ -32,7 +28,7 @@ const endpointPreview = (value: string) => {
 };
 
 export async function GET(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  if (!(await isAuthorized(request))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

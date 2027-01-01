@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPublicVapidKey, hasPushConfig, removePushSubscription, savePushSubscription } from "@/app/lib/push";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   return NextResponse.json({
     enabled: hasPushConfig(),
     publicKey: getPublicVapidKey(),
@@ -9,6 +12,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = await request.json();
     const subscription = body?.subscription;
@@ -38,6 +43,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = await request.json();
     const endpoint = typeof body?.endpoint === "string" ? body.endpoint : "";

@@ -1,0 +1,41 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import AuthForm from "@/app/components/AuthForm";
+
+export default function SetupPage() {
+  const router = useRouter();
+  const [token, setToken] = useState("");
+
+  return (
+    <AuthForm
+      title="הגדרת מנהל ראשון"
+      subtitle="החשבון הראשון נוצר רק עם קוד ההגדרה מהשרת. אין הרשמה פתוחה."
+      submitLabel="יצירת חשבון מנהל"
+      extraFields={
+        <label className="block space-y-1">
+          <span className="text-xs font-bold text-slate-600">קוד הגדרה</span>
+          <input
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            required
+          />
+        </label>
+      }
+      onSubmit={async ({ email, password, displayName }) => {
+        const res = await fetch("/api/auth/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, email, password, displayName: displayName || "רועי" }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) return data.error || "ההגדרה נכשלה";
+        router.replace("/");
+        router.refresh();
+        return null;
+      }}
+    />
+  );
+}

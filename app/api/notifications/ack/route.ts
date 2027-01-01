@@ -3,8 +3,11 @@ import { sql } from "@/app/lib/db";
 import { ensureScheduleMetadataColumn, parseScheduleMetadata } from "@/app/lib/scheduleTable";
 import { sendPushToAll, sendPushToParents } from "@/app/lib/push";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     await ensureScheduleMetadataColumn();
     const roster = await loadFamilyRoster();

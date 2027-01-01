@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/app/lib/db";
 import { ensurePushTables } from "@/app/lib/push";
+import { requireAdminSession } from "@/app/lib/requireAuth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -14,7 +15,9 @@ type SubscriptionRow = {
   updated_at: string | null;
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) return auth.response;
   try {
     await ensurePushTables();
 

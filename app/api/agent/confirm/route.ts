@@ -19,6 +19,7 @@ import {
 } from "@/app/lib/agentDecision";
 import { describeSavedEvents, maybeSyncLinked, saveAgentEvents, type AgentDraftEvent } from "@/app/lib/agentSave";
 import { isLinkedFamilyConfigured, loadLinkedFamilyRoster, resolveLinkedChildKey } from "@/app/lib/linkedFamilySync";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export const revalidate = 0;
 export const maxDuration = 30;
@@ -48,6 +49,8 @@ const readEvents = (raw: unknown): AgentDraftEvent[] => {
 };
 
 export async function POST(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const roster = await loadFamilyRoster();

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDatabaseConfig, sql } from "@/app/lib/db";
 import { parseMetadataBoolean } from "@/app/lib/scheduleTime";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 console.log("Current ENV keys:", Object.keys(process.env));
 
@@ -196,7 +197,9 @@ const removeEventFromState = (
   };
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const tableStatus = await ensureTable();
     if (!tableStatus.ok) {
@@ -226,6 +229,8 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const incoming = await request.json();
     const state = sanitizeState(incoming);
@@ -255,6 +260,8 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const body = await request.json();
 

@@ -1,19 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendUpcomingTaskReminders } from "@/app/lib/push";
+import { cronAuthorized, readSessionUser } from "@/app/lib/requireAuth";
 
-const isAuthorizedCron = (request: NextRequest) => {
-  const expected = process.env.CRON_SECRET?.trim();
-  if (!expected) {
-    return true;
-  }
-
-  const authHeader = request.headers.get("authorization") || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  return token === expected;
+const isAuthorizedCron = async (request: NextRequest) => {
+  if (cronAuthorized(request)) return true;
+  return Boolean(await readSessionUser(request));
 };
 
 const runReminders = async (request: NextRequest) => {
-  if (!isAuthorizedCron(request)) {
+  if (!(await isAuthorizedCron(request))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

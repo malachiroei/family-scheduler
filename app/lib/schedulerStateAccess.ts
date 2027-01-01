@@ -21,9 +21,12 @@ const trySql = async (label: string, run: () => Promise<unknown>) => {
 export const applySchedulerStateAccess = async () => {
   await trySql("grant postgres", () => sql`GRANT ALL ON TABLE public.scheduler_state TO postgres`);
   await trySql(
-    "grant data api roles",
-    () =>
-      sql`GRANT SELECT, INSERT, UPDATE, DELETE ON public.scheduler_state TO anon, authenticated, service_role`,
+    "revoke data api roles",
+    () => sql`REVOKE ALL ON TABLE public.scheduler_state FROM anon, authenticated`,
+  );
+  await trySql(
+    "grant service role",
+    () => sql`GRANT SELECT, INSERT, UPDATE, DELETE ON public.scheduler_state TO service_role`,
   );
   await trySql(
     "enable rls",
@@ -48,16 +51,5 @@ export const applySchedulerStateAccess = async () => {
   await trySql(
     "drop scheduler_state_all",
     () => sql`DROP POLICY IF EXISTS scheduler_state_all ON public.scheduler_state`,
-  );
-  await trySql(
-    "create scheduler_state_all",
-    () => sql`
-      CREATE POLICY scheduler_state_all
-      ON public.scheduler_state
-      FOR ALL
-      TO anon, authenticated, service_role
-      USING (true)
-      WITH CHECK (true)
-    `,
   );
 };

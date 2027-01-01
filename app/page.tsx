@@ -5,6 +5,7 @@ import { Dog, Dumbbell, Music, GraduationCap, Trophy, Printer, MessageCircle, Ch
 import html2canvas from 'html2canvas';
 import AgentChat from '@/app/components/AgentChat';
 import AgentRulesPanel from '@/app/components/AgentRulesPanel';
+import AccessSettingsPanel from '@/app/components/AccessSettingsPanel';
 import NotificationLevelPicker from '@/app/components/NotificationLevelPicker';
 import FamilyRosterEditor from '@/app/components/FamilyRosterEditor';
 import AppBrandingEditor, { AppIconView } from '@/app/components/AppBrandingEditor';
@@ -6111,6 +6112,8 @@ export default function FamilyScheduler() {
             </div>
 
             <AppBrandingEditor value={branding} onSaved={saveAppBrandingFromUi} />
+
+            <AccessSettingsPanel />
 
             <AgentRulesPanel />
 

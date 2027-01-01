@@ -6,6 +6,7 @@ import {
   parseScheduleMetadata,
 } from "@/app/lib/scheduleTable";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
+import { requireAdminSession } from "@/app/lib/requireAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -36,11 +37,8 @@ const upcomingOccurrences = (count: number) => {
 };
 
 export async function POST(request: NextRequest) {
-  const expected = process.env.DELETE_PASSWORD?.trim() || "2101";
-  const provided = request.headers.get("x-delete-password")?.trim() || "";
-  if (provided !== expected) {
-    return NextResponse.json({ ok: false, error: "Unauthorized: missing or wrong x-delete-password header" }, { status: 401 });
-  }
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) return auth.response;
 
   try {
     const body = (await request.json().catch(() => ({}))) as { dryRun?: unknown };

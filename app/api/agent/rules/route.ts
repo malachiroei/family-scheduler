@@ -3,11 +3,14 @@ import { deleteAgentRule, loadAgentRules } from "@/app/lib/agentRulesStore";
 import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
 import { isLinkedFamilyConfigured } from "@/app/lib/db";
 import { linkedChildLabel } from "@/app/lib/linkedFamilySync";
+import { requireFamilySession } from "@/app/lib/requireAuth";
 
 export const revalidate = 0;
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const [rules, roster] = await Promise.all([loadAgentRules(), loadFamilyRoster()]);
     const linkedAvailable = isLinkedFamilyConfigured();
@@ -28,6 +31,8 @@ export async function GET() {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = await requireFamilySession(request);
+  if (!auth.ok) return auth.response;
   try {
     const id = request.nextUrl.searchParams.get("id")?.trim() ?? "";
     if (!id) return NextResponse.json({ ok: false, error: "חסר מזהה כלל" }, { status: 400 });
