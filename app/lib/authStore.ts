@@ -1,4 +1,4 @@
-import { sql } from "@/app/lib/db";
+import { sql, withDbTransaction } from "@/app/lib/db";
 import { hashPassword, verifyPassword } from "@/app/lib/passwordHash";
 import {
   SESSION_TTL_SECONDS,
@@ -14,6 +14,17 @@ export type FamilyUser = {
   role: "admin" | "member";
   display_name: string | null;
 };
+
+export type FamilyUserRow = FamilyUser & { created_at: string };
+
+export type PendingInvite = {
+  id: string;
+  expires_at: string;
+  created_at: string;
+};
+
+export const INVITE_GONE_MESSAGE = "קישור ההזמנה כבר נוצל או שפג תוקפו";
+export const INVITE_TTL_HOURS = 48;
 
 let tablesReady = false;
 
@@ -50,6 +61,11 @@ export const ensureAuthTables = async () => {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+  try {
+    await sql`ALTER TABLE family_invites ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '48 hours')`;
+  } catch (error) {
+    console.warn("[auth] invite expiry default skipped", error instanceof Error ? error.message : error);
+  }
   await sql`
     CREATE TABLE IF NOT EXISTS api_keys (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -213,30 +229,21 @@ export const revokeSession = async (sid: string) => {
   await sql`DELETE FROM family_sessions WHERE token_hash = ${tokenHash}`;
 };
 
-export const createInvite = async (createdBy: string, days = 14) => {
+export const createInvite = async (createdBy: string, hours = INVITE_TTL_HOURS) => {
   await ensureAuthTables();
   const code = randomToken(12);
   const codeHash = await sha256Hex(code);
-  const expires = new Date(Date.now() + days * 86400000);
-  await sql`
+  const expires = new Date(Date.now() + hours * 3600000);
+  const result = await sql`
     INSERT INTO family_invites (code_hash, created_by, expires_at)
     VALUES (${codeHash}, ${createdBy}::uuid, ${expires.toISOString()}::timestamptz)
+    RETURNING id::text AS id, expires_at
   `;
-  return { code, expiresAt: expires.toISOString() };
-};
-
-export const consumeInvite = async (code: string, userId: string) => {
-  await ensureAuthTables();
-  const codeHash = await sha256Hex(code.trim());
-  const result = await sql`
-    UPDATE family_invites
-    SET used_at = NOW(), used_by = ${userId}::uuid
-    WHERE code_hash = ${codeHash}
-      AND used_at IS NULL
-      AND expires_at > NOW()
-    RETURNING id::text AS id
-  `;
-  return result.rowCount > 0;
+  return {
+    id: String(result.rows[0]?.id ?? ""),
+    code,
+    expiresAt: expires.toISOString(),
+  };
 };
 
 export const inviteIsOpen = async (code: string) => {
@@ -246,6 +253,105 @@ export const inviteIsOpen = async (code: string) => {
     SELECT 1 FROM family_invites
     WHERE code_hash = ${codeHash} AND used_at IS NULL AND expires_at > NOW()
     LIMIT 1
+  `;
+  return result.rowCount > 0;
+};
+
+export const registerWithInvite = async (input: {
+  code: string;
+  email: string;
+  password: string;
+  displayName?: string | null;
+}): Promise<{ ok: true; user: FamilyUser } | { ok: false; code: "INVITE_GONE" | "EMAIL_TAKEN" }> => {
+  await ensureAuthTables();
+  const codeHash = await sha256Hex(input.code.trim());
+  const passwordHash = await hashPassword(input.password);
+  const email = input.email.trim().toLowerCase();
+
+  try {
+    return await withDbTransaction(async (tx) => {
+      const claimed = await tx`
+        UPDATE family_invites
+        SET used_at = NOW()
+        WHERE code_hash = ${codeHash}
+          AND used_at IS NULL
+          AND expires_at > NOW()
+        RETURNING id
+      `;
+      if (!claimed.length) return { ok: false as const, code: "INVITE_GONE" as const };
+
+      const inserted = await tx`
+        INSERT INTO family_users (email, password_hash, role, display_name)
+        VALUES (${email}, ${passwordHash}, 'member', ${input.displayName ?? null})
+        RETURNING id::text AS id, email, role, display_name
+      `;
+      const user = asUser(inserted[0] as Record<string, unknown> | undefined);
+      if (!user) throw new Error("יצירת המשתמש נכשלה");
+
+      await tx`
+        UPDATE family_invites
+        SET used_by = ${user.id}::uuid
+        WHERE id = ${String(claimed[0].id)}::uuid
+      `;
+      return { ok: true as const, user };
+    });
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "23505") return { ok: false, code: "EMAIL_TAKEN" };
+    throw error;
+  }
+};
+
+export const listPendingInvites = async () => {
+  await ensureAuthTables();
+  const result = await sql<{ id: string; expires_at: string; created_at: string }>`
+    SELECT id::text AS id, expires_at::text AS expires_at, created_at::text AS created_at
+    FROM family_invites
+    WHERE used_at IS NULL AND expires_at > NOW()
+    ORDER BY created_at DESC
+  `;
+  return result.rows.map((row) => ({
+    id: row.id,
+    expires_at: row.expires_at,
+    created_at: row.created_at,
+  })) satisfies PendingInvite[];
+};
+
+export const revokeInvite = async (id: string) => {
+  await ensureAuthTables();
+  const result = await sql`
+    DELETE FROM family_invites
+    WHERE id::text = ${id} AND used_at IS NULL
+  `;
+  return result.rowCount > 0;
+};
+
+export const listFamilyUsers = async () => {
+  await ensureAuthTables();
+  const result = await sql<{
+    id: string;
+    email: string;
+    role: string;
+    display_name: string | null;
+    created_at: string;
+  }>`
+    SELECT id::text AS id, email, role, display_name, created_at::text AS created_at
+    FROM family_users
+    ORDER BY created_at ASC
+  `;
+  return result.rows
+    .map((row) => {
+      const user = asUser(row);
+      return user ? { ...user, created_at: row.created_at } : null;
+    })
+    .filter((row): row is FamilyUserRow => Boolean(row));
+};
+
+export const removeMemberAccess = async (id: string) => {
+  await ensureAuthTables();
+  const result = await sql`
+    DELETE FROM family_users
+    WHERE id::text = ${id} AND role = 'member'
   `;
   return result.rowCount > 0;
 };

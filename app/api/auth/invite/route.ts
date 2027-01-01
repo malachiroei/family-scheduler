@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authSecret } from "@/app/lib/authCrypto";
-import { consumeInvite, createSession, createUser, findUserByEmail, inviteIsOpen } from "@/app/lib/authStore";
+import { createSession, INVITE_GONE_MESSAGE, inviteIsOpen, registerWithInvite } from "@/app/lib/authStore";
 import { applySessionCookie } from "@/app/lib/sessionCookie";
 import { clientIp, rateLimit, rateLimitResponse } from "@/app/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 
+const inviteGone = () =>
+  NextResponse.json({ ok: false, error: INVITE_GONE_MESSAGE, code: "INVITE_GONE" }, { status: 410 });
+
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code")?.trim() ?? "";
-  if (!code) return NextResponse.json({ ok: false, code: "INVALID_INVITE" }, { status: 400 });
+  if (!code) return NextResponse.json({ ok: false, error: INVITE_GONE_MESSAGE, code: "INVITE_GONE" }, { status: 400 });
   const open = await inviteIsOpen(code);
-  return NextResponse.json({ ok: open, code: open ? "INVITE_OPEN" : "INVITE_INVALID" }, { status: open ? 200 : 404 });
+  if (!open) return inviteGone();
+  return NextResponse.json({ ok: true, code: "INVITE_OPEN" });
 }
 
 export async function POST(request: NextRequest) {
@@ -29,18 +33,13 @@ export async function POST(request: NextRequest) {
   if (!code || !email.includes("@") || password.length < 8) {
     return NextResponse.json({ error: "Invite, email, and password are required", code: "INVALID_INPUT" }, { status: 400 });
   }
-  if (!(await inviteIsOpen(code))) {
-    return NextResponse.json({ error: "Invite is invalid or expired", code: "INVITE_INVALID" }, { status: 404 });
-  }
-  if (await findUserByEmail(email)) {
+
+  const registered = await registerWithInvite({ code, email, password, displayName });
+  if (!registered.ok && registered.code === "INVITE_GONE") return inviteGone();
+  if (!registered.ok) {
     return NextResponse.json({ error: "Email already registered", code: "EMAIL_TAKEN" }, { status: 409 });
   }
 
-  const user = await createUser({ email, password, role: "member", displayName });
-  const consumed = await consumeInvite(code, user.id);
-  if (!consumed) {
-    return NextResponse.json({ error: "Invite is invalid or expired", code: "INVITE_INVALID" }, { status: 404 });
-  }
-  const session = await createSession(user);
-  return applySessionCookie(NextResponse.json({ ok: true, user }), session.cookie);
+  const session = await createSession(registered.user);
+  return applySessionCookie(NextResponse.json({ ok: true, user: registered.user }), session.cookie);
 }

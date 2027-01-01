@@ -77,6 +77,17 @@ function getPostgres() {
   return pg;
 }
 
+export async function withDbTransaction<T>(run: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
+  const client = getPostgres();
+  if (!client) {
+    throw new Error("Missing database configuration");
+  }
+  return client.begin(async (tx) => {
+    await tx`SELECT set_config('statement_timeout', '8000', true)`;
+    return run(tx);
+  }) as Promise<T>;
+}
+
 export function getLinkedPostgres(): PgClient | null {
   const url = getLinkedFamilyDatabaseUrl();
   if (!url) return null;
