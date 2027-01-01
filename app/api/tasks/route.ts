@@ -48,6 +48,8 @@ export async function POST(request: NextRequest) {
       child: typeof body.child === "string" ? body.child : typeof body.member === "string" ? body.member : undefined,
       type: typeof body.type === "string" ? body.type : undefined,
       notes: typeof body.notes === "string" ? body.notes : null,
+      endTime: typeof body.endTime === "string" ? body.endTime : typeof body.end_time === "string" ? body.end_time : null,
+      location: typeof body.location === "string" ? body.location : null,
       isRecurring: body.isRecurring === true || body.recurring === true,
     });
     await writeAuditLog({

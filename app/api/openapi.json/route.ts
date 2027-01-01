@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { openApiDocument } from "@/app/lib/openapi";
 import { requireTasksAuth } from "@/app/lib/requireAuth";
 
+
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {

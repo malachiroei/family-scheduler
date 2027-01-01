@@ -26,6 +26,24 @@ type UserRow = {
   created_at: string;
 };
 
+type FeedRow = {
+  id: string;
+  name: string;
+  member_filter: string | null;
+  token_prefix: string;
+  revoked_at: string | null;
+};
+
+type AuditRow = {
+  id: string;
+  actor_type: string;
+  actor_label: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  created_at: string;
+};
+
 const formatWhen = (value: string) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -38,7 +56,14 @@ export default function AccessSettingsPanel() {
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
+  const [feeds, setFeeds] = useState<FeedRow[]>([]);
+  const [audit, setAudit] = useState<AuditRow[]>([]);
   const [freshToken, setFreshToken] = useState("");
+  const [freshFeedUrl, setFreshFeedUrl] = useState("");
+  const [keyName, setKeyName] = useState("");
+  const [keyScope, setKeyScope] = useState<"read" | "write">("write");
+  const [feedMember, setFeedMember] = useState("");
+  const [agentEnabled, setAgentEnabled] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -47,18 +72,27 @@ export default function AccessSettingsPanel() {
     if (!me.ok) return;
     const data = (await me.json()) as { user?: { role?: "admin" | "member" } };
     setRole(data.user?.role ?? "member");
+    const agentRes = await fetch("/api/settings/agent", { cache: "no-store" });
+    const agentData = (await agentRes.json().catch(() => ({}))) as { enabled?: boolean };
+    setAgentEnabled(Boolean(agentData.enabled));
     if (data.user?.role === "admin") {
-      const [keysRes, invitesRes, usersRes] = await Promise.all([
+      const [keysRes, invitesRes, usersRes, feedsRes, auditRes] = await Promise.all([
         fetch("/api/auth/keys", { cache: "no-store" }),
         fetch("/api/auth/invites", { cache: "no-store" }),
         fetch("/api/auth/users", { cache: "no-store" }),
+        fetch("/api/calendar/feeds", { cache: "no-store" }),
+        fetch("/api/auth/audit", { cache: "no-store" }),
       ]);
       const keysData = (await keysRes.json().catch(() => ({}))) as { keys?: ApiKeyRow[] };
       const invitesData = (await invitesRes.json().catch(() => ({}))) as { invites?: InviteRow[] };
       const usersData = (await usersRes.json().catch(() => ({}))) as { users?: UserRow[] };
+      const feedsData = (await feedsRes.json().catch(() => ({}))) as { feeds?: FeedRow[] };
+      const auditData = (await auditRes.json().catch(() => ({}))) as { entries?: AuditRow[] };
       setKeys(Array.isArray(keysData.keys) ? keysData.keys : []);
       setInvites(Array.isArray(invitesData.invites) ? invitesData.invites : []);
       setUsers(Array.isArray(usersData.users) ? usersData.users : []);
+      setFeeds(Array.isArray(feedsData.feeds) ? feedsData.feeds : []);
+      setAudit(Array.isArray(auditData.entries) ? auditData.entries : []);
     }
   }, []);
 
@@ -97,18 +131,19 @@ export default function AccessSettingsPanel() {
     setBusy(false);
   };
 
-  const createKey = async (scope: "read" | "write") => {
+  const createKey = async () => {
     setBusy(true);
     setError("");
     const res = await fetch("/api/auth/keys", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: scope === "write" ? "Muse write" : "Muse read", scope }),
+      body: JSON.stringify({ name: keyName.trim() || "Muse", scope: keyScope }),
     });
     const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
     if (!res.ok) setError(data.error || "יצירת מפתח נכשלה");
     else {
       setFreshToken(data.token || "");
+      setKeyName("");
       await load();
     }
     setBusy(false);
@@ -134,6 +169,46 @@ export default function AccessSettingsPanel() {
     setBusy(false);
   };
 
+  const createFeed = async () => {
+    setBusy(true);
+    setError("");
+    const res = await fetch("/api/calendar/feeds", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: feedMember ? `יומן ${feedMember}` : "יומן משפחתי", member: feedMember || null }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok) setError(data.error || "יצירת קישור יומן נכשלה");
+    else {
+      setFreshFeedUrl(data.url || "");
+      await load();
+    }
+    setBusy(false);
+  };
+
+  const revokeFeed = async (id: string) => {
+    setBusy(true);
+    const res = await fetch(`/api/calendar/feeds/${id}`, { method: "DELETE" });
+    if (!res.ok) setError("ביטול קישור היומן נכשל");
+    else await load();
+    setBusy(false);
+  };
+
+  const toggleAgent = async () => {
+    setBusy(true);
+    const res = await fetch("/api/settings/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !agentEnabled }),
+    });
+    if (!res.ok) setError("עדכון הסוכן נכשל");
+    else {
+      setAgentEnabled(!agentEnabled);
+      window.dispatchEvent(new Event("family-scheduler-agent-changed"));
+    }
+    setBusy(false);
+  };
+
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.href = "/login";
@@ -152,6 +227,7 @@ export default function AccessSettingsPanel() {
           >
             יצירת קישור הזמנה לבן משפחה
           </button>
+          <p className="text-[11px] text-slate-500">קישור הזמנה תקף ל-7 ימים ואפשר לבטל אותו.</p>
           {inviteUrl && (
             <p className="text-[11px] break-all text-indigo-800 bg-indigo-50 rounded-lg p-2">{inviteUrl}</p>
           )}
@@ -182,13 +258,27 @@ export default function AccessSettingsPanel() {
               </div>
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" disabled={busy} onClick={() => void createKey("read")} className="rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2">
-              מפתח Muse לקריאה
-            </button>
-            <button type="button" disabled={busy} onClick={() => void createKey("write")} className="rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2">
-              מפתח Muse לקריאה וכתיבה
-            </button>
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold text-slate-600">מפתחות API</div>
+            <input
+              value={keyName}
+              onChange={(event) => setKeyName(event.target.value)}
+              placeholder='שם, למשל Gibbor או Sivan&apos;s Muse'
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={keyScope}
+                onChange={(event) => setKeyScope(event.target.value === "read" ? "read" : "write")}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              >
+                <option value="write">קריאה וכתיבה</option>
+                <option value="read">קריאה בלבד</option>
+              </select>
+              <button type="button" disabled={busy} onClick={() => void createKey()} className="rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2">
+                יצירת מפתח
+              </button>
+            </div>
           </div>
           {freshToken && (
             <p className="text-[11px] break-all text-emerald-800 bg-emerald-50 rounded-lg p-2">
@@ -211,7 +301,56 @@ export default function AccessSettingsPanel() {
               </div>
             ))}
           </div>
-          <a href="/docs" className="block text-xs font-bold text-indigo-700">תיעוד API ל-Muse</a>
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold text-slate-600">יומן ICS לגוגל</div>
+            <select
+              value={feedMember}
+              onChange={(event) => setFeedMember(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+            >
+              <option value="">כל המשפחה</option>
+              <option value="ravid">רביד</option>
+              <option value="amit">עמית</option>
+              <option value="alin">אלין</option>
+              <option value="roi">רועי</option>
+              <option value="sivan">סיון</option>
+            </select>
+            <button type="button" disabled={busy} onClick={() => void createFeed()} className="w-full rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2">
+              יצירת קישור מנוי פרטי
+            </button>
+            {freshFeedUrl && <p className="text-[11px] break-all text-emerald-800 bg-emerald-50 rounded-lg p-2">{freshFeedUrl}</p>}
+            {feeds.map((feed) => (
+              <div key={feed.id} className="flex items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                <span>
+                  {feed.name} · {feed.token_prefix}… {feed.member_filter ? `· ${feed.member_filter}` : ""}
+                  {feed.revoked_at ? " · בוטל" : ""}
+                </span>
+                {!feed.revoked_at && (
+                  <button type="button" className="font-bold text-rose-700" onClick={() => void revokeFeed(feed.id)}>ביטול</button>
+                )}
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void toggleAgent()}
+            className="w-full rounded-lg bg-white border border-slate-300 text-xs font-bold px-2 py-2"
+          >
+            {agentEnabled ? "כיבוי הסוכן המובנה" : "הפעלת הסוכן המובנה"}
+          </button>
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold text-slate-600">יומן שינויים</div>
+            {audit.length === 0 && <p className="text-[11px] text-slate-500">אין רשומות עדיין.</p>}
+            {audit.map((entry) => (
+              <div key={entry.id} className="text-[11px] bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                {formatWhen(entry.created_at)} · {entry.actor_label}
+                {entry.actor_type === "api_key" ? " (מפתח API)" : ""} · {entry.action} · {entry.entity_type}
+                {entry.entity_id ? ` ${entry.entity_id.slice(0, 8)}` : ""}
+              </div>
+            ))}
+          </div>
+          <a href="/docs" className="block text-xs font-bold text-indigo-700">תיעוד API</a>
         </>
       )}
       {error && <p className="text-xs text-rose-600">{error}</p>}

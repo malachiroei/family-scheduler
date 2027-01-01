@@ -6,7 +6,10 @@ import {
   ensureScheduleMetadataColumn,
   parseRecurrenceInterval,
   parseScheduleMetadata,
+  archivePastOneOffs,
 } from "@/app/lib/scheduleTable";
+import { writeAuditLog } from "@/app/lib/auditLog";
+import { normalizeTaskType } from "@/app/lib/taskTypes";
 import { sendPushToAll, sendPushToParents } from "@/app/lib/push";
 import { fallbackRoster, isPlaceholderMemberName, looksLikeMemberId, type FamilyRoster } from "@/app/lib/familyMembers";
 import { loadFamilyRoster, peekFamilyRoster } from "@/app/lib/familyRosterStore";
@@ -44,7 +47,7 @@ const modelAliasMap: Record<string, SupportedModel> = {
   "gemini-2.0-flash": "gemini-3.8-flash",
   "gemini-2.0-flash-exp": "gemini-3.8-flash",
 };
-const allowedTypes = ["dog", "gym", "sport", "game", "lesson", "dance"] as const;
+const allowedTypes = ["dog", "gym", "sport", "game", "lesson", "dance", "other"] as const;
 
 const getChildTargetLabel = (rawChild: unknown, roster: FamilyRoster = fallbackRoster) => {
   const key = typeof rawChild === "string" ? rawChild.trim() : "";
@@ -253,9 +256,10 @@ const sanitizeDbEvent = (event: unknown, roster: FamilyRoster = fallbackRoster) 
   const zoomLink = typeof candidate.zoomLink === "string"
     ? candidate.zoomLink.trim()
     : (typeof candidate.zoom_link === "string" ? candidate.zoom_link.trim() : "");
-  const type = typeof candidate.type === "string"
+  const typeRaw = typeof candidate.type === "string"
     ? candidate.type.trim().toLowerCase()
     : (typeof candidate.event_type === "string" ? candidate.event_type.trim().toLowerCase() : "");
+  const type = typeRaw ? normalizeTaskType(typeRaw, title) : "";
 
   /** Do not read `is_weekly` — legacy key can wrongly mark rows as recurring. */
   const isRecurring = parseBooleanValue(candidate.isRecurring ?? candidate.is_recurring);
@@ -326,6 +330,14 @@ const sanitizeDbEvent = (event: unknown, roster: FamilyRoster = fallbackRoster) 
     notes: typeof candidate.notes === "string" && candidate.notes.trim()
       ? candidate.notes.replace(/\s+/g, " ").trim().slice(0, 240)
       : null,
+    endTime: typeof candidate.endTime === "string" && candidate.endTime.trim()
+      ? candidate.endTime.trim()
+      : typeof candidate.end_time === "string" && candidate.end_time.trim()
+        ? candidate.end_time.trim()
+        : null,
+    location: typeof candidate.location === "string" && candidate.location.trim()
+      ? candidate.location.trim().slice(0, 200)
+      : null,
   };
 };
 
@@ -366,6 +378,8 @@ const createIncomingFromFlatBody = (body: Record<string, unknown>, roster: Famil
     sendNotification: true,
     requireConfirmation: false,
     needsAck: false,
+    endTime: typeof body.endTime === "string" ? body.endTime : typeof body.end_time === "string" ? body.end_time : null,
+    location: typeof body.location === "string" ? body.location : null,
   }, roster);
 };
 
@@ -544,7 +558,7 @@ const upsertScheduleEvent = async (incoming: ReturnType<typeof sanitizeDbEvent>)
     try {
       newRow = hasExtraColumns
         ? await sql`
-          INSERT INTO schedule (id, title, "date", metadata, start_time, child_id, notified)
+          INSERT INTO schedule (id, title, "date", metadata, start_time, child_id, notified, end_time, location, archived)
           VALUES (
             ${incoming.eventId},
             ${incoming.title},
@@ -552,6 +566,9 @@ const upsertScheduleEvent = async (incoming: ReturnType<typeof sanitizeDbEvent>)
             ${sqlJson(metadataPayload)},
             ${incoming.time},
             ${incoming.child},
+            false,
+            ${incoming.endTime ?? null},
+            ${incoming.location ?? null},
             false
           )
           ON CONFLICT (id)
@@ -561,7 +578,10 @@ const upsertScheduleEvent = async (incoming: ReturnType<typeof sanitizeDbEvent>)
             metadata = EXCLUDED.metadata,
             start_time = EXCLUDED.start_time,
             child_id = EXCLUDED.child_id,
-            notified = false
+            notified = false,
+            end_time = EXCLUDED.end_time,
+            location = EXCLUDED.location,
+            archived = EXCLUDED.archived
           RETURNING *
         `
         : await sql`
@@ -636,6 +656,8 @@ const upsertScheduleEvent = async (incoming: ReturnType<typeof sanitizeDbEvent>)
         reminderLeadMinutes: parseReminderLeadMinutes(meta.reminderLeadMinutes),
         league: meta.league ?? undefined,
         notes: meta.notes ?? undefined,
+        endTime: meta.endTime ?? undefined,
+        location: meta.location ?? undefined,
         notificationCategory: inferNotificationCategory({
           category: meta.notificationCategory,
           type: meta.type,
@@ -755,6 +777,8 @@ async function handleGet(request: NextRequest) {
       return NextResponse.json({ error: tableStatus.error }, { status: 500 });
     }
 
+    await archivePastOneOffs();
+
     // One week (or the caller's range) plus recurring templates. Not the full history.
     const range = scheduleReadRange(request);
     const result = await sql`
@@ -805,6 +829,9 @@ async function handleGet(request: NextRequest) {
         reminderLeadMinutes: parseReminderLeadMinutes(meta.reminderLeadMinutes),
         league: meta.league ?? undefined,
         notes: meta.notes ?? undefined,
+        endTime: meta.endTime ?? undefined,
+        location: meta.location ?? undefined,
+        archived: meta.archived === true,
         notificationCategory: inferNotificationCategory({
           category: meta.notificationCategory,
           type: meta.type,
@@ -841,6 +868,16 @@ export async function PUT(request: NextRequest) {
     if (!upsertResult.ok) {
       return NextResponse.json({ error: upsertResult.error }, { status: 500 });
     }
+
+    await writeAuditLog({
+      actorType: "session",
+      actorId: auth.user.id,
+      actorLabel: auth.user.phone || auth.user.email || auth.user.id,
+      action: "update",
+      entityType: "task",
+      entityId: incoming.eventId,
+      after: upsertResult.event,
+    });
 
     return NextResponse.json({ ok: true, event: upsertResult.event });
   } catch (error) {
@@ -955,6 +992,14 @@ export async function DELETE(request: NextRequest) {
       WHERE id = ${eventId}
       RETURNING id
     `;
+    await writeAuditLog({
+      actorType: "session",
+      actorId: auth.user.id,
+      actorLabel: auth.user.phone || auth.user.email || auth.user.id,
+      action: "delete",
+      entityType: "task",
+      entityId: eventId,
+    });
     return NextResponse.json({ ok: true, deleted: removed.rowCount ?? removed.rows?.length ?? 0 });
   } catch (error) {
     console.error('[API] DELETE /api/schedule failed', error);
@@ -1036,7 +1081,6 @@ const sanitizeEvents = (events: unknown, roster: FamilyRoster = fallbackRoster):
     return [];
   }
 
-  const allowedChildren = roster.children.map((member) => member.key);
   return events.reduce<AiEvent[]>((acc, item) => {
       if (!item || typeof item !== "object") {
         return acc;
@@ -1045,9 +1089,10 @@ const sanitizeEvents = (events: unknown, roster: FamilyRoster = fallbackRoster):
       const candidate = item as Record<string, unknown>;
       const dayIndex = Number(candidate.dayIndex);
       const time = typeof candidate.time === "string" ? candidate.time.trim() : "";
-      const child = typeof candidate.child === "string" ? roster.resolveMemberKey(candidate.child) : null;
+      const rawChild = typeof candidate.child === "string" ? candidate.child.trim() : "";
+      const child = roster.resolveMemberKey(rawChild) || (roster.isAllowedScheduleChild(rawChild) ? rawChild : null);
       const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
-      const type = typeof candidate.type === "string" ? candidate.type : "";
+      const type = typeof candidate.type === "string" ? normalizeTaskType(candidate.type, title) : "";
       const recurringWeekly = typeof candidate.recurringWeekly === "boolean"
         ? candidate.recurringWeekly
         : (typeof candidate.isRecurring === "boolean" ? candidate.isRecurring : false);
@@ -1059,7 +1104,7 @@ const sanitizeEvents = (events: unknown, roster: FamilyRoster = fallbackRoster):
         !time ||
         !title ||
         !child ||
-        !allowedChildren.includes(child) ||
+        !roster.isAllowedScheduleChild(child) ||
         !allowedTypes.includes(type as EventType)
       ) {
         return acc;
@@ -1165,6 +1210,15 @@ export async function POST(request: NextRequest) {
 
       await runReminderSweep("POST bulkEvents");
 
+      await writeAuditLog({
+        actorType: "session",
+        actorId: auth.user.id,
+        actorLabel: auth.user.phone || auth.user.email || auth.user.id,
+        action: "bulk_create",
+        entityType: "task",
+        after: { count: savedEvents.length },
+      });
+
       return NextResponse.json({ ok: true, events: savedEvents });
     }
 
@@ -1232,6 +1286,16 @@ export async function POST(request: NextRequest) {
         await runReminderSweep("POST incoming");
       });
 
+      await writeAuditLog({
+        actorType: "session",
+        actorId: auth.user.id,
+        actorLabel: auth.user.phone || auth.user.email || auth.user.id,
+        action: "upsert",
+        entityType: "task",
+        entityId: incoming.eventId,
+        after: upsertResult.event,
+      });
+
       return NextResponse.json(upsertResult.row);
     }
 
@@ -1252,86 +1316,19 @@ export async function POST(request: NextRequest) {
     const bulkWeekStart = weekStart || defaultWeekStartIso();
     const bulkFromText = text ? parseBulkEventsFromText(text, bulkWeekStart, roster) : [];
     if (bulkFromText.length > 0) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let upsertResults: any[] = [];
-      try {
-        upsertResults = await Promise.all(bulkFromText.map(async (item) => {
-          const generatedId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-          const incoming = sanitizeDbEvent({
-            id: generatedId,
-            date: item.date,
-            dayIndex: item.dayIndex,
-            time: item.time,
-            child: roster.defaultChildKey,
-            title: item.title,
-            type: item.type,
-            notes: "notes" in item ? item.notes : null,
-            isRecurring: false,
-            completed: false,
-            sendNotification: true,
-            requireConfirmation: false,
-            needsAck: false,
-          }, roster);
-          if (!incoming) {
-            return { ok: false as const, error: "Invalid bulk text event payload" };
-          }
-
-          const upsertResult = await runDb(() => upsertScheduleEvent(incoming), DB_WRITE_TIMEOUT_MS);
-          if (!upsertResult.ok) {
-            console.error("[API] POST /api/schedule bulk-text upsert failed", {
-              error: upsertResult.error,
-              item,
-              incoming,
-            });
-            return { ok: false as const, error: upsertResult.error };
-          }
-          return { ok: true as const, row: upsertResult.row, event: upsertResult.event };
-        }));
-      } catch (error) {
-        console.error("[API] POST /api/schedule bulk-text save crashed", {
-          error,
-          message: getErrorMessage(error),
-          bulkFromText,
-        });
-        return NextResponse.json({ error: getErrorMessage(error) }, { status: 500 });
-      }
-
-      if (!upsertResults || upsertResults.length === 0) {
-        return NextResponse.json({ error: "Bulk text upsert returned no results" }, { status: 500 });
-      }
-
-      const failed = upsertResults.find((result) => !result?.ok);
-      if (failed) {
-        return NextResponse.json({ error: failed.error }, { status: 500 });
-      }
-
-      const successfulCount = upsertResults.filter((result) => result?.ok === true).length;
- 
-      const savedEvents = upsertResults
-        .filter((result) => result?.ok === true && result?.event)
-        .map((result) => result.event);
-
-      if (!savedEvents.length || savedEvents.length !== successfulCount) {
-        return NextResponse.json({ error: "No valid bulk events were found" }, { status: 400 });
-      }
-
-      const bulkChildren = [...new Set(savedEvents.map((event) => getChildTargetLabel(event.child, roster)))];
-      const bulkChildrenText = bulkChildren.length > 0 ? bulkChildren.join(", ") : "הילדים";
-      await sendPushToAll(
-        {
-          title: "משימות חדשות נוספו",
-          body: `נוספו ${savedEvents.length} משימות עבור: ${bulkChildrenText}`,
-          url: "/",
-          category: sharedNotificationCategory(savedEvents),
-        },
-        { excludeEndpoint: senderSubscriptionEndpoint }
-      );
-
-      await runReminderSweep("POST bulkFromText");
-
-      return NextResponse.json({ ok: true, events: savedEvents });
+      return NextResponse.json({
+        ok: false,
+        preview: true,
+        events: bulkFromText.map((item) => ({
+          date: item.date,
+          dayIndex: item.dayIndex,
+          time: item.time,
+          child: roster.defaultChildKey,
+          title: item.title,
+          type: item.type,
+          notes: "notes" in item ? item.notes : null,
+        })),
+      });
     }
 
     if (!text && !imageBase64) {
@@ -1351,9 +1348,10 @@ export async function POST(request: NextRequest) {
 שבוע העבודה הוא:
 0=יום ראשון, 1=יום שני, 2=יום שלישי, 3=יום רביעי, 4=יום חמישי, 5=יום שישי, 6=שבת
 ילדים מותרים: ${roster.children.map((member) => `${member.key} (${member.name})`).join(", ")}
-סוגים מותרים: dog, gym, sport, lesson, dance
-פורמט לכל איבר (שדות חובה כמו למעלה; אופציונלי: recurringWeekly):
-{ "dayIndex": number, "time": string, "child": "${childKeysPrompt}", "title": string, "type": "dog|gym|sport|lesson|dance", "recurringWeekly"?: boolean }
+סוגים מותרים: dog, gym, sport, game, lesson, dance, other
+פורמט לכל איבר (שדות חובה כמו למעלה; אופציונלי: recurringWeekly, date YYYY-MM-DD, endTime, location):
+{ "dayIndex": number, "date": "YYYY-MM-DD", "time": string, "endTime": string|null, "child": "${childKeysPrompt}|amit_alin", "title": string, "location": string|null, "type": "dog|gym|sport|game|lesson|dance|other", "recurringWeekly"?: boolean }
+אל תזיז תאריך ביום אחד. אם כתוב תאריך בלוח, שמור אותו כמו שהוא.
 אם המשתמש מבקש משימה קבועה / חוזרת כל שבוע / "קבוע" / "כל שבוע" — קבע recurringWeekly: true לאירועים הרלוונטיים.
 
 אם מתקבלת תמונה, בצע OCR וחלץ ממנה ימים/שעות/ילד.

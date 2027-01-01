@@ -3,6 +3,7 @@ import { defaultChildKey } from "@/app/lib/familyMembers";
 import { inferNotificationCategory, normalizeNotificationCategory, type NotificationCategory } from "@/app/lib/notificationCategory";
 import { parseFlexibleDate } from "@/app/lib/scheduleDate";
 import { normalizeMetadataTime, parseMetadataBoolean } from "@/app/lib/scheduleTime";
+import { israelTodayIso } from "@/app/lib/taskFields";
 
 export type ScheduleEventMetadata = {
   dayIndex: number;
@@ -34,6 +35,11 @@ export type ScheduleEventMetadata = {
   notificationCategory?: NotificationCategory | null;
   /** Logistics that are not the title, e.g. "הסעה בשעה 17:15 מעירוני ט'". */
   notes?: string | null;
+  /** End clock HH:MM. Empty when unknown — never guessed. */
+  endTime?: string | null;
+  location?: string | null;
+  archived?: boolean;
+  classGroup?: string | null;
 };
 
 const defaultMetadata = (): ScheduleEventMetadata => ({
@@ -58,12 +64,33 @@ const defaultMetadata = (): ScheduleEventMetadata => ({
   source: null,
   notificationCategory: null,
   notes: null,
+  endTime: null,
+  location: null,
+  archived: false,
+  classGroup: null,
 });
 
 /** Accepts whole weeks 2..8; anything else (including 1) means plain weekly and is stored as null. */
 export const parseRecurrenceInterval = (raw: unknown): number | null => {
   const n = Number(raw);
   return Number.isInteger(n) && n >= 2 && n <= 8 ? n : null;
+};
+
+const normalizeOptionalClock = (value: unknown): string | null => {
+  if (typeof value !== "string" || !value.trim()) return null;
+  return normalizeMetadataTime(value, "") || null;
+};
+
+const cleanLocation = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  return trimmed ? trimmed.slice(0, 200) : null;
+};
+
+const cleanNotes = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  return trimmed ? trimmed.slice(0, 240) : null;
 };
 
 export const parseScheduleMetadata = (raw: unknown): ScheduleEventMetadata => {
@@ -139,13 +166,15 @@ export const parseScheduleMetadata = (raw: unknown): ScheduleEventMetadata => {
       o.notificationCategory ?? o.notification_category ?? o.category,
     ),
     notes: cleanNotes(o.notes ?? o.description),
+    endTime: normalizeOptionalClock(o.endTime ?? o.end_time),
+    location: cleanLocation(o.location),
+    archived: parseMetadataBoolean(o.archived),
+    classGroup: typeof o.classGroup === "string" && o.classGroup.trim()
+      ? o.classGroup.trim()
+      : typeof o.class_group === "string" && o.class_group.trim()
+        ? o.class_group.trim()
+        : null,
   };
-};
-
-const cleanNotes = (value: unknown): string | null => {
-  if (typeof value !== "string") return null;
-  const trimmed = value.replace(/\s+/g, " ").trim();
-  return trimmed ? trimmed.slice(0, 240) : null;
 };
 
 export const buildMetadataFromIncoming = (incoming: {
@@ -171,6 +200,10 @@ export const buildMetadataFromIncoming = (incoming: {
   title?: string | null;
   notificationCategory?: unknown;
   notes?: string | null;
+  endTime?: string | null;
+  location?: string | null;
+  archived?: boolean;
+  classGroup?: string | null;
 }): ScheduleEventMetadata => {
   const recurring = parseMetadataBoolean(incoming.isRecurring);
   return {
@@ -199,6 +232,10 @@ export const buildMetadataFromIncoming = (incoming: {
       title: incoming.title,
     }),
     notes: cleanNotes(incoming.notes),
+    endTime: incoming.endTime ? normalizeOptionalClock(incoming.endTime) : null,
+    location: cleanLocation(incoming.location),
+    archived: Boolean(incoming.archived),
+    classGroup: incoming.classGroup?.trim() || null,
   };
 };
 
@@ -220,16 +257,19 @@ export const ensureScheduleExtraColumns = (): Promise<boolean> => {
         const existing = await sql`
           SELECT column_name FROM information_schema.columns
           WHERE table_schema = current_schema() AND table_name = 'schedule'
-            AND column_name IN ('start_time', 'child_id', 'notified')
+            AND column_name IN ('start_time', 'child_id', 'notified', 'end_time', 'location', 'archived')
         `;
-        if ((existing.rowCount ?? existing.rows.length) >= 3) {
+        if ((existing.rowCount ?? existing.rows.length) >= 6) {
           return true;
         }
         await sql`
           ALTER TABLE schedule
             ADD COLUMN IF NOT EXISTS start_time TEXT,
             ADD COLUMN IF NOT EXISTS child_id TEXT,
-            ADD COLUMN IF NOT EXISTS notified BOOLEAN NOT NULL DEFAULT false
+            ADD COLUMN IF NOT EXISTS notified BOOLEAN NOT NULL DEFAULT false,
+            ADD COLUMN IF NOT EXISTS end_time TEXT,
+            ADD COLUMN IF NOT EXISTS location TEXT,
+            ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT false
         `;
         return true;
       } catch (error) {
@@ -240,6 +280,24 @@ export const ensureScheduleExtraColumns = (): Promise<boolean> => {
     })();
   }
   return extraColumnsPromise;
+};
+
+/** Mark past one-off rows archived so main lists stay current; search still finds them. */
+export const archivePastOneOffs = async () => {
+  const today = israelTodayIso();
+  try {
+    await ensureScheduleExtraColumns();
+    await sql`
+      UPDATE schedule
+      SET archived = TRUE,
+          metadata = COALESCE(metadata, '{}'::jsonb) || '{"archived": true}'::jsonb
+      WHERE COALESCE(archived, FALSE) = FALSE
+        AND left("date"::text, 10) < ${today}
+        AND COALESCE(metadata->>'isRecurring', '') NOT IN ('true', '1', 't')
+    `;
+  } catch (error) {
+    console.error("[schedule] could not archive past one-off tasks", error);
+  }
 };
 
 export const ensureScheduleMetadataColumn = async (): Promise<true> => {

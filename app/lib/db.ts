@@ -301,6 +301,19 @@ export async function insertScheduleRows(
             ${metas}::text[]
           ) AS x(id, title, date, metadata)
         `;
+        try {
+          await tx`
+            UPDATE schedule AS s
+            SET start_time = NULLIF(s.metadata->>'time', ''),
+                child_id = NULLIF(s.metadata->>'child', ''),
+                end_time = NULLIF(COALESCE(s.metadata->>'endTime', s.metadata->>'end_time'), ''),
+                location = NULLIF(s.metadata->>'location', ''),
+                archived = COALESCE((s.metadata->>'archived')::boolean, FALSE)
+            WHERE s.id::text = ANY(${ids}::text[])
+          `;
+        } catch {
+          // Extra columns may be missing on a fresh database; metadata remains the source of truth.
+        }
         return result.count;
       });
       return count;
@@ -364,6 +377,18 @@ export async function updateScheduleRows(
           ) AS x(id, date, metadata, time)
           WHERE s.id::text = x.id::text
         `;
+        try {
+          await tx`
+            UPDATE schedule AS s
+            SET end_time = NULLIF(COALESCE(s.metadata->>'endTime', s.metadata->>'end_time'), ''),
+                location = NULLIF(s.metadata->>'location', ''),
+                archived = COALESCE((s.metadata->>'archived')::boolean, FALSE),
+                child_id = NULLIF(s.metadata->>'child', '')
+            WHERE s.id::text = ANY(${ids}::text[])
+          `;
+        } catch {
+          // Extra columns may be missing; metadata remains the source of truth.
+        }
         return result.count;
       }
       const result = await tx`

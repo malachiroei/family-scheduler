@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { appendChatMessages, clearChatMessages, loadAgentHistory } from "@/app/lib/agentHistoryStore";
 import { requireFamilySession } from "@/app/lib/requireAuth";
+import { rejectIfAgentDisabled } from "@/app/lib/appSettings";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -11,6 +12,8 @@ const NO_STORE = { "Cache-Control": "no-store, max-age=0" };
 export async function GET(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const history = await loadAgentHistory();
     return NextResponse.json({ ok: true, ...history }, { headers: NO_STORE });
@@ -24,6 +27,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const body = (await request.json().catch(() => ({}))) as { append?: unknown };
     const incoming = Array.isArray(body.append) ? body.append.slice(0, 60) : [];
@@ -39,6 +44,8 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     await clearChatMessages();
     return NextResponse.json({ ok: true, origin: "empty", messages: [] }, { headers: NO_STORE });

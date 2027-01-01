@@ -26,7 +26,7 @@ export type PendingInvite = {
 };
 
 export const INVITE_GONE_MESSAGE = "קישור ההזמנה כבר נוצל או שפג תוקפו";
-export const INVITE_TTL_HOURS = 48;
+export const INVITE_TTL_HOURS = 24 * 7;
 
 let tablesReady = false;
 
@@ -65,7 +65,7 @@ export const ensureAuthTables = async () => {
     )
   `;
   try {
-    await sql`ALTER TABLE family_invites ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '48 hours')`;
+    await sql`ALTER TABLE family_invites ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '7 days')`;
   } catch (error) {
     console.warn("[auth] invite expiry default skipped", error instanceof Error ? error.message : error);
   }

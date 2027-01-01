@@ -4,6 +4,7 @@ import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
 import { isLinkedFamilyConfigured } from "@/app/lib/db";
 import { linkedChildLabel } from "@/app/lib/linkedFamilySync";
 import { requireFamilySession } from "@/app/lib/requireAuth";
+import { rejectIfAgentDisabled } from "@/app/lib/appSettings";
 
 export const revalidate = 0;
 export const dynamic = "force-dynamic";
@@ -11,6 +12,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const [rules, roster] = await Promise.all([loadAgentRules(), loadFamilyRoster()]);
     const linkedAvailable = isLinkedFamilyConfigured();
@@ -33,6 +36,8 @@ export async function GET(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const id = request.nextUrl.searchParams.get("id")?.trim() ?? "";
     if (!id) return NextResponse.json({ ok: false, error: "חסר מזהה כלל" }, { status: 400 });

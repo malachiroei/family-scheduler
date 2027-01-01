@@ -752,6 +752,9 @@ export async function POST(request: NextRequest) {
   const { requireFamilySession } = await import("@/app/lib/requireAuth");
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const { rejectIfAgentDisabled } = await import("@/app/lib/appSettings");
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const text = typeof body.text === "string" ? body.text.trim() : "";

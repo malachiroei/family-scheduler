@@ -20,11 +20,17 @@ export const openApiDocument = {
           date: { type: "string", example: "2027-01-10" },
           start: { type: "string", example: "2027-01-10T16:30:00+02:00" },
           time: { type: "string", example: "16:30" },
+          endTime: { type: "string", nullable: true, example: "18:00" },
+          location: { type: "string", nullable: true },
           child: { type: "string", example: "ravid" },
           type: { type: "string" },
           isRecurring: { type: "boolean" },
           completed: { type: "boolean" },
           notes: { type: "string", nullable: true },
+          archived: { type: "boolean" },
+          seriesId: { type: "string", nullable: true },
+          occurrence: { type: "boolean" },
+          recurringTemplateId: { type: "string", nullable: true },
           timezone: { type: "string", example: "Asia/Jerusalem" },
         },
       },
@@ -41,7 +47,7 @@ export const openApiDocument = {
   paths: {
     "/api/tasks": {
       get: {
-        summary: "List tasks",
+        summary: "List tasks. With from/to, recurring series expand into dated occurrences.",
         parameters: [
           { name: "from", in: "query", schema: { type: "string", format: "date" } },
           { name: "to", in: "query", schema: { type: "string", format: "date" } },

@@ -370,10 +370,11 @@ export const createFamilyRoster = (
     for (let j = i + 1; j < children.length; j += 1) {
       const a = children[i];
       const b = children[j];
+      const twinPair = (a.key === "amit" || a.key === "alin") && (b.key === "amit" || b.key === "alin");
       familyPairOptions.push({
-        key: `${a.key}_${b.key}`,
-        label: `${a.name} ו${b.name} (ביחד)`,
-        keys: [a.key, b.key],
+        key: twinPair ? "amit_alin" : `${a.key}_${b.key}`,
+        label: twinPair ? "עמית ואלין (ביחד)" : `${a.name} ו${b.name} (ביחד)`,
+        keys: twinPair ? ["amit", "alin"] : [a.key, b.key],
       });
     }
   }
@@ -392,14 +393,25 @@ export const createFamilyRoster = (
     }
   }
 
+  const parentPairOptions: Array<{ key: string; label: string; keys: string[] }> = [];
+  for (let i = 0; i < parents.length; i += 1) {
+    for (let j = i + 1; j < parents.length; j += 1) {
+      const a = parents[i];
+      const b = parents[j];
+      parentPairOptions.push({ key: `${a.key}_${b.key}`, label: `${a.name} ו${b.name}`, keys: [a.key, b.key] });
+    }
+  }
+
   const childFormOptions = [
     ...members.map((member) => ({ key: member.key, label: member.name })),
     ...familyPairOptions.map((pair) => ({ key: pair.key, label: pair.label })),
+    ...parentPairOptions.map((pair) => ({ key: pair.key, label: pair.label })),
   ];
 
   const allowedScheduleChildKeys = [
     ...memberKeys,
     ...familyPairOptions.flatMap((pair) => [pair.key, `${pair.keys[1]}_${pair.keys[0]}`]),
+    ...parentPairOptions.flatMap((pair) => [pair.key, `${pair.keys[1]}_${pair.keys[0]}`]),
   ];
 
   const aliasesOf = (member: FamilyMember) =>
@@ -410,6 +422,9 @@ export const createFamilyRoster = (
   const childLabelMap: Record<string, string> = Object.fromEntries([
     ...members.flatMap((member) => aliasesOf(member).map((alias) => [alias, member.name] as const)),
     ...familyPairOptions.map(
+      (pair) => [pair.key, `${pair.keys.map((key) => byKey.get(key)?.name ?? key).join(" ו")}`] as const,
+    ),
+    ...parentPairOptions.map(
       (pair) => [pair.key, `${pair.keys.map((key) => byKey.get(key)?.name ?? key).join(" ו")}`] as const,
     ),
   ]);
@@ -446,15 +461,17 @@ export const createFamilyRoster = (
     return keys.length > 0 && keys.every((key) => byKey.has(key));
   };
 
+  const pairDisplayName = (part: string) => {
+    const stored = byKey.get(part)?.name;
+    return isRealDisplayName(stored) ? stored : displayNameForMemberKey(part);
+  };
+
   const labelForMemberKey = (key: string): string => {
     const pair = pairByKey.get(key) ?? pairByKey.get(key.trim().toLowerCase());
     if (pair) {
-      return pair.keys
-        .map((part) => {
-          const stored = byKey.get(part)?.name;
-          return isRealDisplayName(stored) ? stored : displayNameForMemberKey(part);
-        })
-        .join(" ו");
+      const names = pair.keys.map(pairDisplayName);
+      if (pair.keys.includes("amit") && pair.keys.includes("alin")) return "עמית ואלין";
+      return names.join(" ו");
     }
     const member = byKey.get(key) ?? getMemberByAnyName(key);
     if (isRealDisplayName(member?.name)) return member.name;

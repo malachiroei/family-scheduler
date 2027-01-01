@@ -19,6 +19,12 @@ export type ApiAuthOk = {
 const unauthorized = (message = "Unauthorized") =>
   NextResponse.json({ error: message, code: "UNAUTHORIZED" }, { status: 401 });
 
+export const readBearerToken = (request: NextRequest) => {
+  const header = request.headers.get("authorization") || "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || request.nextUrl.searchParams.get("api_key")?.trim() || "";
+};
+
 export const readSessionUser = async (request: NextRequest) => {
   const token = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const claims = await verifySessionCookie(token);
@@ -46,9 +52,8 @@ export const requireAdminSession = async (request: NextRequest): Promise<AuthOk 
 export const cronAuthorized = (request: NextRequest) => {
   const expected = process.env.CRON_SECRET?.trim();
   if (!expected) return false;
-  const header = request.headers.get("authorization") || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  return token === expected;
+  const token = readBearerToken(request);
+  return Boolean(token) && token === expected;
 };
 
 export const requireTasksAuth = async (
@@ -58,8 +63,7 @@ export const requireTasksAuth = async (
   const limited = rateLimit(`tasks:${clientIp(request)}`, 120, 60_000);
   if (!limited.ok) return { ok: false, response: rateLimitResponse(limited.retryAfterSec) as NextResponse };
 
-  const header = request.headers.get("authorization") || "";
-  const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const bearer = readBearerToken(request);
   if (bearer) {
     const key = await findActiveApiKey(bearer);
     if (!key) return { ok: false, response: unauthorized("Invalid API key") };

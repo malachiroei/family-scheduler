@@ -6,6 +6,8 @@ import html2canvas from 'html2canvas';
 import AgentChat from '@/app/components/AgentChat';
 import AgentRulesPanel from '@/app/components/AgentRulesPanel';
 import AccessSettingsPanel from '@/app/components/AccessSettingsPanel';
+import ImportPreviewModal, { type ImportPreviewEvent } from '@/app/components/ImportPreviewModal';
+import { normalizeTaskType } from '@/app/lib/taskTypes';
 import NotificationLevelPicker from '@/app/components/NotificationLevelPicker';
 import FamilyRosterEditor from '@/app/components/FamilyRosterEditor';
 import AppBrandingEditor, { AppIconView } from '@/app/components/AppBrandingEditor';
@@ -83,6 +85,8 @@ type SchedulerEvent = {
   notificationCategory?: NotificationCategory;
   league?: string;
   notes?: string;
+  endTime?: string;
+  location?: string;
 };
 
 type DaySchedule = {
@@ -134,6 +138,8 @@ type RecurringTemplate = {
   requireConfirmation?: boolean;
   reminderLeadMinutes?: ReminderLeadMinutes;
   notificationCategory?: NotificationCategory;
+  endTime?: string;
+  location?: string;
 };
 
 type NewEventDraft = {
@@ -148,6 +154,8 @@ type NewEventDraft = {
     requireConfirmation: boolean;
     reminderLeadMinutes: ReminderLeadMinutes;
     notificationCategory: NotificationCategory;
+    endTime?: string;
+    location?: string;
   };
 };
 
@@ -155,18 +163,19 @@ const dayNames = ['יום ראשון', 'יום שני', 'יום שלישי', 'י
 const eventTypeOptions: KnownEventType[] = ['dog', 'gym', 'sport', 'game', 'lesson', 'dance'];
 const eventTypeLabels: Record<KnownEventType, string> = {
   dog: 'טיפול בכלב 🐶',
-  gym: 'אימון 💪',
-  sport: 'משחק/ספורט 🏆',
+  gym: 'כושר 💪',
+  sport: 'אימון 🏀',
   game: 'משחק 🏆',
   lesson: 'שיעור/תגבור 📚',
   dance: 'ריקוד 💃',
 };
 
 const activityTypePresets: Array<{ value: EventType; label: string; emoji: string }> = [
-  { value: 'gym', label: 'אימון', emoji: '🏀' },
+  { value: 'sport', label: 'אימון', emoji: '🏀' },
+  { value: 'game', label: 'משחק', emoji: '🏆' },
   { value: 'lesson', label: 'שיעור', emoji: '📚' },
   { value: 'dog', label: 'טיפול בכלב', emoji: '🐶' },
-  { value: 'tutoring', label: 'תגבור', emoji: '📖' },
+  { value: 'gym', label: 'כושר', emoji: '💪' },
   { value: 'other', label: 'אחר', emoji: '✨' },
 ];
 
@@ -235,6 +244,9 @@ type ScheduleApiEvent = {
   notificationCategory?: NotificationCategory;
   league?: string;
   notes?: string;
+  endTime?: string;
+  location?: string;
+  archived?: boolean;
 };
 
 type PushUserName = string;
@@ -1558,25 +1570,7 @@ const resolveTargetWeekStartFromEvents = (events: AiEvent[], fallbackWeekStart: 
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const normalizeTypeForStorage = (eventType: string, title: string) => {
-  const normalized = eventType.trim().toLowerCase();
-  if (normalized === 'game' || ['dog', 'gym', 'sport', 'lesson', 'dance'].includes(normalized)) {
-    return normalized;
-  }
-
-  if (/(כדורסל|משחק|אולם)/.test(`${eventType} ${title}`)) {
-    return 'sport';
-  }
-
-  if (/(כושר|אימון|מצוינות)/.test(`${eventType} ${title}`)) {
-    if (/אימון\s*מצוינות/.test(`${eventType} ${title}`)) {
-      return 'אימון מצוינות';
-    }
-    return 'gym';
-  }
-
-  return eventType.trim() || title.trim() || 'lesson';
-};
+const normalizeTypeForStorage = (eventType: string, title: string) => normalizeTaskType(eventType, title);
 
 const getDefaultTitleFromType = (eventType: string) => {
   const normalized = eventType.trim().toLowerCase();
@@ -1602,11 +1596,12 @@ const formatSchedulePersistenceError = (error: unknown): string => {
 const getChildKeys = (key: ChildKey): BaseChildKey[] => getMemberKeysFromChildField(key);
 
 const memberVisual = (key: string) => {
-  const base = baseChildrenConfigValue()[key];
+  const keys = getMemberKeysFromChildField(key);
+  const base = baseChildrenConfigValue()[keys[0] ?? key];
   return {
     name: labelForMemberKey(key),
-    color: base?.color ?? 'bg-slate-400',
-    iconColor: base?.iconColor ?? 'text-slate-500',
+    color: keys.length > 1 ? 'bg-indigo-500' : (base?.color ?? 'bg-slate-400'),
+    iconColor: keys.length > 1 ? 'text-indigo-600' : (base?.iconColor ?? 'text-slate-500'),
   };
 };
 
@@ -1963,6 +1958,8 @@ const createWeekDays = (
       reminderLeadMinutes: template.reminderLeadMinutes,
       notificationCategory: template.notificationCategory
         ?? undefined,
+      endTime: template.endTime,
+      location: template.location,
     });
   });
 
@@ -2063,6 +2060,11 @@ export default function FamilyScheduler() {
   const [, setIsChatOpen] = useState(false);
   const [chatClarificationPending, setChatClarificationPending] = useState<ChatClarificationPending | null>(null);
   const [scheduleImportPreview, setScheduleImportPreview] = useState<ScheduleImportPreviewPending | null>(null);
+  const [smartImportEvents, setSmartImportEvents] = useState<ImportPreviewEvent[] | null>(null);
+  const [smartImportBusy, setSmartImportBusy] = useState(false);
+  const [builtinAgentEnabled, setBuiltinAgentEnabled] = useState(false);
+  const [taskSearch, setTaskSearch] = useState('');
+  const smartImportFileRef = useRef<HTMLInputElement | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showUpcomingListModal, setShowUpcomingListModal] = useState(false);
   const [upcomingListTab, setUpcomingListTab] = useState<'future' | 'recurring' | 'past'>('future');
@@ -2131,6 +2133,18 @@ export default function FamilyScheduler() {
     );
   };
   const notificationsApproved = pushEnabled || (typeof Notification !== 'undefined' && Notification.permission === 'granted');
+
+  useEffect(() => {
+    const loadAgentFlag = () => {
+      void fetch('/api/settings/agent', { cache: 'no-store' })
+        .then((res) => res.json())
+        .then((data: { enabled?: boolean }) => setBuiltinAgentEnabled(Boolean(data.enabled)))
+        .catch(() => setBuiltinAgentEnabled(false));
+    };
+    loadAgentFlag();
+    window.addEventListener('family-scheduler-agent-changed', loadAgentFlag);
+    return () => window.removeEventListener('family-scheduler-agent-changed', loadAgentFlag);
+  }, []);
 
   useEffect(() => {
     const readPendingConfirmationFromUrl = () => {
@@ -3554,6 +3568,8 @@ export default function FamilyScheduler() {
           reminderLeadMinutes: sanitizeReminderLead(event.reminderLeadMinutes),
           notificationCategory: normalizeNotificationCategory(event.notificationCategory)
             ?? undefined,
+          endTime: event.endTime,
+          location: event.location,
         });
       }
     });
@@ -3612,6 +3628,8 @@ export default function FamilyScheduler() {
             ?? undefined,
           league: event.league,
           notes: event.notes,
+          endTime: event.endTime,
+          location: event.location,
         };
         const dayEvents = weekDays[dayIndex].events;
         const existingIdx = dayEvents.findIndex((e) => e.id === mapped.id);
@@ -4135,7 +4153,7 @@ export default function FamilyScheduler() {
       setApiError('');
     }
     try {
-      const listStart = toIsoDate(addDays(new Date(), -120));
+      const listStart = toIsoDate(addDays(new Date(), -730));
       const listEnd = toIsoDate(addDays(new Date(), 180));
       const listQuery = new URLSearchParams({ start: listStart, end: listEnd });
       const listController = new AbortController();
@@ -4212,7 +4230,7 @@ export default function FamilyScheduler() {
   const isRecurringListEvent = (ev: ScheduleApiEvent) =>
     parseMetadataBoolean(ev.isRecurring) || Boolean(ev.recurringTemplateId?.trim());
   const oneOffListEvents = upcomingListEvents.filter((ev) => !isRecurringListEvent(ev));
-  const futureListEvents = oneOffListEvents.filter((ev) => !isPastDay(ev)); // nearest first
+  const futureListEvents = oneOffListEvents.filter((ev) => !isPastDay(ev) && !ev.archived); // nearest first
   const pastListEvents = oneOffListEvents.filter(isPastDay).reverse(); // newest first
   /** Opens the regular edit dialog pre-filled from a row of the "כל המשימות" list. */
   const openEditFromList = (ev: ScheduleApiEvent) => {
@@ -4272,6 +4290,9 @@ export default function FamilyScheduler() {
         notificationCategory: normalizeNotificationCategory(ev.notificationCategory)
           ?? undefined,
         league: ev.league,
+        notes: ev.notes,
+        endTime: ev.endTime,
+        location: ev.location,
       },
     });
   };
@@ -4293,8 +4314,14 @@ export default function FamilyScheduler() {
           normalizeTimeForPicker(a.time).localeCompare(normalizeTimeForPicker(b.time)),
       );
   })();
-  const visibleListEvents =
-    upcomingListTab === 'future' ? futureListEvents : upcomingListTab === 'recurring' ? recurringListEvents : pastListEvents;
+  const searchedListEvents = upcomingListEvents.filter((ev) => {
+    const q = taskSearch.trim();
+    if (!q) return true;
+    return `${ev.title} ${ev.notes ?? ''} ${ev.location ?? ''} ${ev.date}`.includes(q);
+  });
+  const visibleListEvents = taskSearch.trim()
+    ? searchedListEvents
+    : upcomingListTab === 'future' ? futureListEvents : upcomingListTab === 'recurring' ? recurringListEvents : pastListEvents;
 
   const clearPastEvents = async () => {
     // Recurring series are skipped: deleting one would remove the whole series.
@@ -4427,22 +4454,36 @@ export default function FamilyScheduler() {
     };
   };
 
-  const renderChildBadges = (childKey: ChildKey) => (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {getChildKeys(childKey).map((baseKey) => {
-        const config = memberVisual(baseKey);
-        return (
-          <span
-            key={`${childKey}-${baseKey}`}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-sm"
-          >
+  const renderChildBadges = (childKey: ChildKey) => {
+    const keys = getChildKeys(childKey);
+    if (keys.length > 1) {
+      const config = memberVisual(childKey);
+      return (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 shadow-sm">
             <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
             <span>{config.name}</span>
           </span>
-        );
-      })}
-    </div>
-  );
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {keys.map((baseKey) => {
+          const config = memberVisual(baseKey);
+          return (
+            <span
+              key={`${childKey}-${baseKey}`}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 shadow-sm"
+            >
+              <span className={`h-2.5 w-2.5 rounded-full ${config.color}`} />
+              <span>{config.name}</span>
+            </span>
+          );
+        })}
+      </div>
+    );
+  };
 
   const exportAsImage = async () => {
     if (exportImageBusy) {
@@ -4843,6 +4884,21 @@ export default function FamilyScheduler() {
     setDbSyncStatus({ state: 'saving', message: 'Saving AI events...' });
     let normalizedEvents = events.map((e) => normalizeAiEventForImport(e, scheduleFullText));
     normalizedEvents = dedupeAiEvents(normalizedEvents);
+    const twinMerged: AiEvent[] = [];
+    for (const event of normalizedEvents) {
+      const twin = twinMerged.find((other) =>
+        other.date === event.date &&
+        other.time === event.time &&
+        other.title === event.title &&
+        ((other.child === 'amit' && event.child === 'alin') || (other.child === 'alin' && event.child === 'amit')),
+      );
+      if (twin) {
+        twin.child = 'amit_alin';
+        continue;
+      }
+      twinMerged.push({ ...event });
+    }
+    normalizedEvents = twinMerged;
     const resolvedTargetWeekStart = resolveTargetWeekStartFromEvents(normalizedEvents, targetWeekStart);
     const persisted: AiEvent[] = [];
     await Promise.all(normalizedEvents.map(async (eventData) => {
@@ -5047,18 +5103,14 @@ export default function FamilyScheduler() {
       const rawEvents = payload?.events ?? payload?.event ?? [];
       const events = (Array.isArray(rawEvents) ? rawEvents : [rawEvents]) as AiEvent[];
       if (events.length) {
-        if (payload?.ok === true) {
-          const targetWeekStart = resolveTargetWeekStartFromEvents(events, weekStart);
-          setWeekStart(targetWeekStart);
-          await hardRefreshScheduleAfterSuccess(targetWeekStart);
-          const apiPreview = dedupeAiEvents(
-            events.map((e) => normalizeAiEventForImport({ ...e }, outgoingText)),
-          );
-          const apiSummary = buildLocalBulkImportSummary(apiPreview, targetWeekStart);
-          setSuccessMessage(
-            apiSummary ||
-              `נוספו ${apiPreview.length} משימות (שבוע ${toDisplayDate(getWeekStart(targetWeekStart))}–${toDisplayDate(addDays(getWeekStart(targetWeekStart), 6))}). בדקי את הלוח.`,
-          );
+        if (payload?.ok === true && payload?.preview !== true) {
+          const previewRes = await fetch(toApiUrl('/api/import/preview'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ events }),
+          });
+          const previewPayload = await readJsonSafe(previewRes);
+          setSmartImportEvents(Array.isArray(previewPayload?.events) ? previewPayload.events : []);
           setInputText('');
           setSelectedImage(null);
           return;
@@ -5201,6 +5253,8 @@ export default function FamilyScheduler() {
       reminderLeadMinutes: sanitizeReminderLead(creatingEvent.data.reminderLeadMinutes),
       notificationCategory: normalizeNotificationCategory(creatingEvent.data.notificationCategory)
         ?? defaultNotificationLevel,
+      endTime: creatingEvent.data.endTime,
+      location: creatingEvent.data.location,
     };
 
     const targetWeekKey = toIsoDate(targetWeekStart);
@@ -5249,6 +5303,9 @@ export default function FamilyScheduler() {
         requireConfirmation: updated.requireConfirmation,
         reminderLeadMinutes: updated.reminderLeadMinutes,
         league: updated.league,
+        notes: updated.notes,
+        endTime: updated.endTime,
+        location: updated.location,
       };
       const exists = prev.some((e) => e.id === updated.id);
       const next = exists ? prev.map((e) => (e.id === updated.id ? { ...e, ...patch } : e)) : [...prev, patch];
@@ -5274,6 +5331,8 @@ export default function FamilyScheduler() {
       sendNotification: updated.sendNotification,
       requireConfirmation: updated.requireConfirmation,
       reminderLeadMinutes: updated.reminderLeadMinutes,
+      endTime: updated.endTime,
+      location: updated.location,
     };
     setRecurringTemplates((prev) => [...prev.filter((t) => t.templateId !== templateId && t.persistedRowId !== updated.id), template]);
     setWeeksData((prev) => {
@@ -5674,6 +5733,51 @@ export default function FamilyScheduler() {
             </button>
             <button
               type="button"
+              onClick={() => smartImportFileRef.current?.click()}
+              className="h-9 px-2.5 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              ייבוא לוח
+            </button>
+            <input
+              ref={smartImportFileRef}
+              type="file"
+              accept="image/*,.pdf,.xlsx,.xls,.csv,.json,.txt"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                void (async () => {
+                  setSmartImportBusy(true);
+                  try {
+                    const buffer = await file.arrayBuffer();
+                    const bytes = new Uint8Array(buffer);
+                    let binary = '';
+                    bytes.forEach((b) => { binary += String.fromCharCode(b); });
+                    const fileBase64 = btoa(binary);
+                    const res = await fetch(toApiUrl('/api/import/preview'), {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        fileBase64,
+                        fileMimeType: file.type,
+                        fileName: file.name,
+                        text: file.type.startsWith('text') || file.name.endsWith('.json') ? new TextDecoder().decode(bytes) : '',
+                      }),
+                    });
+                    const payload = await readJsonSafe(res);
+                    if (!res.ok) throw new Error(payload?.error || 'התצוגה המקדימה נכשלה');
+                    setSmartImportEvents(Array.isArray(payload?.events) ? payload.events : []);
+                  } catch (error) {
+                    setApiError(error instanceof Error ? error.message : 'הייבוא נכשל');
+                  } finally {
+                    setSmartImportBusy(false);
+                  }
+                })();
+              }}
+            />
+            <button
+              type="button"
               onClick={switchDeviceUser}
               className="max-w-[9.5rem] truncate rounded-full border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
               aria-label="החלף משתמש במכשיר זה"
@@ -5838,7 +5942,7 @@ export default function FamilyScheduler() {
                       leagueBadge ? `${leagueBadge.wrapClass} hover:brightness-[0.98]` : 'bg-slate-50 border-transparent hover:border-slate-200'
                     }`}
                   >
-                    <span className="text-slate-500 font-medium text-sm w-14">{event.time}</span>
+                    <span className="text-slate-500 font-medium text-sm w-16">{event.time}{event.endTime ? `–${event.endTime}` : ''}</span>
                     <div className="flex-1 min-w-0 flex items-start gap-3">
                       {renderChildBadges(event.child)}
                       <div className="min-w-0 flex-1 space-y-2">
@@ -5894,6 +5998,9 @@ export default function FamilyScheduler() {
                             </button>
                           )}
                         </div>
+                        {event.location ? (
+                          <p className="text-[11px] leading-snug text-slate-500 break-words">{event.location}</p>
+                        ) : null}
                         {event.notes ? (
                           <p className="text-[11px] leading-snug text-slate-500 break-words">{event.notes}</p>
                         ) : null}
@@ -5966,6 +6073,14 @@ export default function FamilyScheduler() {
                 </button>
               </div>
             </div>
+            <div className="shrink-0 px-4 py-2 border-b border-slate-100">
+              <input
+                value={taskSearch}
+                onChange={(e) => setTaskSearch(e.target.value)}
+                placeholder="חיפוש בכל המשימות, כולל ארכיון"
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
             <div className="shrink-0 flex items-center gap-2 border-b border-slate-200 px-4 py-2">
               {([
                 { key: 'future', label: 'משימות עתידיות', count: futureListEvents.length },
@@ -6021,7 +6136,7 @@ export default function FamilyScheduler() {
                     const evChildKeys = getChildKeys(String(ev.child));
                     const childKey = normalizeChildKey(String(ev.child)) ?? evChildKeys[0] ?? null;
                     const childName = evChildKeys.length > 1
-                      ? evChildKeys.map((key) => memberVisual(key).name).join(' ו')
+                      ? memberVisual(String(ev.child)).name
                       : childKey ? memberVisual(childKey).name : String(ev.child);
                     const now = new Date();
                     const past = isEventStartInPast(ev, now);
@@ -6078,6 +6193,9 @@ export default function FamilyScheduler() {
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-200 bg-blue-50 text-blue-800">קבוע</span>
                             )}
                           </div>
+                          {ev.location ? (
+                            <p className="text-[11px] leading-snug text-slate-500 break-words mt-0.5">{ev.location}</p>
+                          ) : null}
                           {ev.notes ? (
                             <p className="text-[11px] leading-snug text-slate-500 break-words mt-0.5">{ev.notes}</p>
                           ) : null}
@@ -6096,8 +6214,8 @@ export default function FamilyScheduler() {
                             <span>·</span>
                             <span>{normalizeTimeForPicker(ev.time)}</span>
                             <span>·</span>
-                            <span className={`inline-flex items-center gap-1 ${childKey ? memberVisual(childKey).iconColor : 'text-slate-600'}`}>
-                              <span className={`h-2 w-2 rounded-full ${childKey ? memberVisual(childKey).color : 'bg-slate-400'}`} />
+                            <span className={`inline-flex items-center gap-1 ${evChildKeys.length > 1 ? 'text-indigo-700' : childKey ? memberVisual(childKey).iconColor : 'text-slate-600'}`}>
+                              <span className={`h-2 w-2 rounded-full ${evChildKeys.length > 1 ? 'bg-indigo-500' : childKey ? memberVisual(childKey).color : 'bg-slate-400'}`} />
                               {childName}
                             </span>
                           </div>
@@ -6144,7 +6262,7 @@ export default function FamilyScheduler() {
               החלף משתמש במכשיר זה
             </button>
 
-            <AgentRulesPanel />
+            {builtinAgentEnabled ? <AgentRulesPanel /> : null}
 
             <button
               type="button"
@@ -6474,11 +6592,42 @@ export default function FamilyScheduler() {
         </div>
       )}
 
-      <AgentChat
-        onSaved={handleAgentSaved}
-        childNames={roster.childDisplayNames}
-        onClearImported={handleClearImportedFixtures}
-      />
+      {builtinAgentEnabled ? (
+        <AgentChat
+          onSaved={handleAgentSaved}
+          childNames={roster.childDisplayNames}
+          onClearImported={handleClearImportedFixtures}
+        />
+      ) : null}
+
+      {smartImportEvents && (
+        <ImportPreviewModal
+          events={smartImportEvents}
+          busy={smartImportBusy}
+          onCancel={() => setSmartImportEvents(null)}
+          onConfirm={(payload) => {
+            void (async () => {
+              setSmartImportBusy(true);
+              try {
+                const res = await fetch(toApiUrl('/api/import/commit'), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                });
+                const data = await readJsonSafe(res);
+                if (!res.ok) throw new Error(data?.error || 'הייבוא נכשל');
+                setSmartImportEvents(null);
+                setSuccessMessage(`יובאו ${data?.saved ?? 0} משימות.`);
+                await refetchEventsFromDatabase(weekStart);
+              } catch (error) {
+                setApiError(error instanceof Error ? error.message : 'הייבוא נכשל');
+              } finally {
+                setSmartImportBusy(false);
+              }
+            })();
+          }}
+        />
+      )}
 
       {showFamilyEditor && (
         <FamilyRosterEditor
@@ -6605,6 +6754,27 @@ export default function FamilyScheduler() {
                 placeholder="לדוגמה: שיעור קבוע - Karl"
               />
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-sm text-slate-700 font-medium">
+                שעת סיום
+                <input
+                  value={creatingEvent.data.endTime ?? ''}
+                  onChange={(e) => setCreatingEvent((prev) => prev ? ({ ...prev, data: { ...prev.data, endTime: e.target.value } }) : prev)}
+                  className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-400"
+                  placeholder="אופציונלי"
+                />
+              </label>
+              <label className="text-sm text-slate-700 font-medium">
+                מיקום
+                <input
+                  value={creatingEvent.data.location ?? ''}
+                  onChange={(e) => setCreatingEvent((prev) => prev ? ({ ...prev, data: { ...prev.data, location: e.target.value } }) : prev)}
+                  className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-400"
+                  placeholder="אולם / כתובת"
+                />
+              </label>
+            </div>
 
             <label className="flex items-center gap-2 text-sm text-slate-700 font-medium">
               <input
@@ -6811,6 +6981,29 @@ export default function FamilyScheduler() {
                 className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-400"
               />
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-sm text-slate-700 font-medium">
+                שעת סיום
+                <input
+                  value={editingEvent.data.endTime ?? ''}
+                  onChange={(e) => setEditingEvent((prev) => prev ? ({ ...prev, data: { ...prev.data, endTime: e.target.value } }) : prev)}
+                  disabled={Boolean(editingEvent.data.completed)}
+                  className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-400"
+                  placeholder="אופציונלי"
+                />
+              </label>
+              <label className="text-sm text-slate-700 font-medium">
+                מיקום
+                <input
+                  value={editingEvent.data.location ?? ''}
+                  onChange={(e) => setEditingEvent((prev) => prev ? ({ ...prev, data: { ...prev.data, location: e.target.value } }) : prev)}
+                  disabled={Boolean(editingEvent.data.completed)}
+                  className="mt-1 w-full border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-400"
+                  placeholder="אולם / כתובת"
+                />
+              </label>
+            </div>
 
             <label className="text-sm text-slate-700 font-medium block">
               סוג פעילות

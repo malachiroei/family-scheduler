@@ -14,7 +14,7 @@ const MALACHI_ICON_PATHS = new Set([
   "/icon-512.png",
 ]);
 
-const PUBLIC_PAGES = new Set(["/login", "/setup"]);
+const PUBLIC_PAGES = new Set(["/login", "/setup", "/docs"]);
 const PUBLIC_API_PREFIXES = ["/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/auth/setup", "/api/auth/invite", "/api/site-manifest"];
 
 const noStore = (response: NextResponse) => {
@@ -36,7 +36,7 @@ const isPublicPath = (pathname: string) => {
 
 const hasBearer = (request: NextRequest) => {
   const header = request.headers.get("authorization") || "";
-  return header.startsWith("Bearer ") && header.slice(7).trim().length > 0;
+  return /^Bearer\s+\S+/i.test(header);
 };
 
 export async function middleware(request: NextRequest) {
@@ -66,7 +66,17 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname.startsWith("/api/tasks") && hasBearer(request)) {
+  if ((pathname.startsWith("/api/tasks") || pathname === "/api/openapi.json") && hasBearer(request)) {
+    return NextResponse.next();
+  }
+
+  if (pathname === "/api/calendar/ics") {
+    return NextResponse.next();
+  }
+
+  const docsPath = pathname === "/docs" || pathname === "/api/openapi.json";
+  const queryKey = request.nextUrl.searchParams.get("api_key")?.trim();
+  if (docsPath && (hasBearer(request) || Boolean(queryKey))) {
     return NextResponse.next();
   }
 

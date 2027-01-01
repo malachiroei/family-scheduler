@@ -51,6 +51,9 @@ const readEvents = (raw: unknown): AgentDraftEvent[] => {
 export async function POST(request: NextRequest) {
   const auth = await requireFamilySession(request);
   if (!auth.ok) return auth.response;
+  const { rejectIfAgentDisabled } = await import("@/app/lib/appSettings");
+  const disabled = await rejectIfAgentDisabled();
+  if (disabled) return disabled;
   try {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const roster = await loadFamilyRoster();

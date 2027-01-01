@@ -57,7 +57,11 @@ export const saveAgentEvents = async (input: {
   const rows: Array<{ id: string; title: string; date: string; metadata: ReturnType<typeof buildMetadataFromIncoming> }> = [];
   const updates: Array<{ id: string; date: string; metadata: Record<string, unknown>; time: string }> = [];
 
-  for (const child of input.children) {
+  const children =
+    input.children.includes("amit") && input.children.includes("alin") && input.children.length === 2
+      ? ["amit_alin"]
+      : input.children;
+  for (const child of children) {
     const childKeys = input.roster.getMemberKeysFromChildField(child);
     const sameAssignee = (rawChild: string) => {
       const oldKeys = input.roster.getMemberKeysFromChildField(rawChild);
@@ -79,6 +83,8 @@ export const saveAgentEvents = async (input: {
           type: String(previous.type ?? type),
           eventDate: event.date,
           notes,
+          endTime: event.end_time,
+          location: event.location,
         };
         updates.push({ id: match.id, date: event.date, metadata, time });
         match.metadata = metadata;
@@ -103,6 +109,8 @@ export const saveAgentEvents = async (input: {
         eventDate: event.date,
         source: input.source ?? "agent",
         notes,
+        endTime: event.end_time,
+        location: event.location,
       });
       rows.push({ id, title, date: event.date, metadata });
       existing.rows.push({ id, title, date: event.date, metadata });
