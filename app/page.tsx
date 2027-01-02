@@ -6369,7 +6369,7 @@ export default function FamilyScheduler() {
             <div className="grid grid-cols-2 gap-1.5">
               {([
                 ['family', 'משפחה וצבעים'],
-                ['access', 'גישה ואבטחה'],
+                ['access', 'גישה למיוז / API'],
                 ['advanced', 'מתקדם'],
                 ['help', 'עזרה'],
               ] as const).map(([key, label]) => (

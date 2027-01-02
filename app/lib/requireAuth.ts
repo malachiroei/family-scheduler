@@ -3,6 +3,15 @@ import { SESSION_COOKIE, verifySessionCookie } from "@/app/lib/authCrypto";
 import { loadSessionUser, type FamilyUser } from "@/app/lib/authStore";
 import { clientIp, rateLimit, rateLimitResponse } from "@/app/lib/rateLimit";
 import { findActiveApiKey, touchApiKey, type ApiKeyRecord } from "@/app/lib/apiKeys";
+import { isAuthDisabled } from "@/app/lib/authMode";
+
+const OPEN_BOARD_USER: FamilyUser = {
+  id: "open-board",
+  email: null,
+  phone: null,
+  role: "admin",
+  display_name: "לוח פתוח",
+};
 
 export type AuthOk = { ok: true; user: FamilyUser };
 export type AuthFail = { ok: false; response: NextResponse };
@@ -34,9 +43,12 @@ export const readSessionUser = async (request: NextRequest) => {
   return loadSessionUser(claims);
 };
 
+const openBoardSession = (): AuthOk => ({ ok: true, user: OPEN_BOARD_USER });
+
 export const requireFamilySession = async (request: NextRequest): Promise<AuthOk | AuthFail> => {
   const limited = rateLimit(`api:${clientIp(request)}`, 180, 60_000);
   if (!limited.ok) return { ok: false, response: rateLimitResponse(limited.retryAfterSec) as NextResponse };
+  if (isAuthDisabled()) return openBoardSession();
   const user = await readSessionUser(request);
   if (!user) return { ok: false, response: unauthorized() };
   return { ok: true, user };
@@ -104,6 +116,17 @@ export const requireApiAuth = async (
       actorLabel: key.name,
       scopes: key.scopes,
       apiKey: key,
+    };
+  }
+
+  if (isAuthDisabled()) {
+    return {
+      ok: true,
+      actorType: "session",
+      actorId: OPEN_BOARD_USER.id,
+      actorLabel: OPEN_BOARD_USER.display_name || OPEN_BOARD_USER.id,
+      scopes: ["read", "write", "admin"],
+      user: OPEN_BOARD_USER,
     };
   }
 

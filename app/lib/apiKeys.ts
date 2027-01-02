@@ -48,7 +48,9 @@ export const listApiKeys = async () => {
   return (result.rows as Record<string, unknown>[]).map(asKey).filter((row): row is ApiKeyRecord => Boolean(row));
 };
 
-export const createApiKey = async (input: { name: string; scopes: ApiKeyScope[]; createdBy: string }) => {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const createApiKey = async (input: { name: string; scopes: ApiKeyScope[]; createdBy?: string | null }) => {
   await ensureAuthTables();
   const raw = `muse_${randomToken(32)}`;
   const keyHash = await hashApiKey(raw);
@@ -59,11 +61,18 @@ export const createApiKey = async (input: { name: string; scopes: ApiKeyScope[];
       ? ["read", "write"]
       : ["read"];
   const scopesLiteral = `{${scopes.join(",")}}`;
-  const result = await sql`
-    INSERT INTO api_keys (name, key_prefix, key_hash, scopes, created_by)
-    VALUES (${input.name.trim() || "Muse"}, ${prefix}, ${keyHash}, ${scopesLiteral}::text[], ${input.createdBy}::uuid)
-    RETURNING id::text AS id, name, key_prefix, scopes, created_at, last_used_at, revoked_at
-  `;
+  const createdBy = input.createdBy && UUID_RE.test(input.createdBy) ? input.createdBy : null;
+  const result = createdBy
+    ? await sql`
+        INSERT INTO api_keys (name, key_prefix, key_hash, scopes, created_by)
+        VALUES (${input.name.trim() || "Muse"}, ${prefix}, ${keyHash}, ${scopesLiteral}::text[], ${createdBy}::uuid)
+        RETURNING id::text AS id, name, key_prefix, scopes, created_at, last_used_at, revoked_at
+      `
+    : await sql`
+        INSERT INTO api_keys (name, key_prefix, key_hash, scopes, created_by)
+        VALUES (${input.name.trim() || "Muse"}, ${prefix}, ${keyHash}, ${scopesLiteral}::text[], NULL)
+        RETURNING id::text AS id, name, key_prefix, scopes, created_at, last_used_at, revoked_at
+      `;
   const record = asKey(result.rows[0] as Record<string, unknown>);
   if (!record) throw new Error("יצירת מפתח נכשלה");
   return { record, token: raw };

@@ -38,9 +38,11 @@ export default function DocsPage() {
       <div className="max-w-3xl mx-auto bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
         <h1 className="text-2xl font-bold text-slate-800">Family Scheduler API</h1>
         <p className="text-sm text-slate-600">
-          אימות עם <code>Authorization: Bearer &lt;API_KEY&gt;</code> או עם התחברות ללוח.
+          קריאה ועדכון עם <code>Authorization: Bearer muse_...</code>. רווחים, ירידת שורה ומרכאות מסביב למפתח מתעלמים מהם.
+          דוגמה: <code>GET /api/schedule?weekStart=2027-01-04&amp;start=2027-01-04&amp;end=2027-01-10</code> ו-
+          <code>GET /api/tasks?from=2027-01-04&amp;to=2027-01-10</code>.
           מפתח קריאה בלבד יכול לבצע GET. מפתח כתיבה יכול גם ליצור, לעדכן ולמחוק משימות.
-          מפתח מנהל יכול גם לשנות בני משפחה, הגדרות, הזמנות ויומן ביקורת.
+          בלוח הפתוח (<code>AUTH_DISABLED=true</code>) הדף הזה והמסמך נפתחים בלי התחברות. בלוח הנעול צריך כניסה או מפתח.
         </p>
         <form
           className="flex gap-2"

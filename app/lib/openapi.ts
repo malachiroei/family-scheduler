@@ -72,6 +72,18 @@ export const openApiDocument = {
   },
   security: [{ bearerApiKey: [] }, { sessionCookie: [] }],
   paths: {
+    "/api/schedule": {
+      get: {
+        summary: "Read one week of the board, including recurring templates and Saturday Johnny. Send Authorization: Bearer muse_... . A trailing newline or quotes around the key are ignored.",
+        ...scope("read"),
+        parameters: [
+          { name: "weekStart", in: "query", schema: { type: "string", format: "date" } },
+          { name: "start", in: "query", schema: { type: "string", format: "date" } },
+          { name: "end", in: "query", schema: { type: "string", format: "date" } },
+        ],
+        responses: { "200": { description: "Events for the requested week" }, "401": { description: "Unauthorized" }, "403": forbidden },
+      },
+    },
     "/api/tasks": {
       get: {
         summary: "List tasks. With from/to, recurring series expand into dated occurrences. Saturday Johnny walks are generated from the stored 3-week rotation.",

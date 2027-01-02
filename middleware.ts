@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isOriginalHouseholdEnabled } from "@/app/lib/deployment";
 import { SESSION_COOKIE, verifySessionCookie } from "@/app/lib/authCrypto";
+import { isAuthDisabled } from "@/app/lib/authMode";
 
 const GENERIC_ICON = "/generic-family-icon.png";
 
@@ -55,6 +56,13 @@ export async function middleware(request: NextRequest) {
     url.pathname = GENERIC_ICON;
     url.search = "";
     return noStore(NextResponse.rewrite(url));
+  }
+
+  if (isAuthDisabled()) {
+    if (pathname === "/login" || pathname === "/setup") {
+      return NextResponse.redirect(new URL("/", request.url));
+    }
+    return NextResponse.next();
   }
 
   if (pathname.startsWith("/_next/") || isPublicPath(pathname)) {

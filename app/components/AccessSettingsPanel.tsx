@@ -248,7 +248,7 @@ export default function AccessSettingsPanel({ section = "access" }: { section?: 
 
   return (
     <div className="space-y-2 border border-slate-200 rounded-xl p-2.5 bg-slate-50">
-      <div className="text-xs font-bold text-slate-800">גישה ואבטחה</div>
+      <div className="text-xs font-bold text-slate-800">גישה למיוז / API</div>
       {role === "admin" && (
         <>
           <input
@@ -315,7 +315,7 @@ export default function AccessSettingsPanel({ section = "access" }: { section?: 
           </div>
           <div className="space-y-1">
             <div className="text-[11px] font-bold text-slate-600">מפתחות API</div>
-            <p className="text-[11px] text-slate-500">אפשר כמה מפתחות פעילים יחד, למשל ל-Muse של רועי ול-Muse של סיון. ביטול מפתח אחד לא מבטל את האחרים.</p>
+            <p className="text-[11px] text-slate-500">אפשר כמה מפתחות פעילים יחד, למשל `רועי` לעדכון הלוח ו-`אריאל - Muse` ל-Muse שלהם. ביטול מפתח אחד לא מבטל את האחרים.</p>
             <input
               value={keyName}
               onChange={(event) => setKeyName(event.target.value)}
