@@ -3,6 +3,7 @@ import { loadAgentRules } from "@/app/lib/agentRulesStore";
 import { loadAppBranding, loadFamilyRoster } from "@/app/lib/familyRosterStore";
 import { loadBoardPreferences } from "@/app/lib/boardPreferences";
 import { loadJohnnyRotation } from "@/app/lib/johnnyRotation";
+import { isJohnnyRotationEnabled } from "@/app/lib/deployment";
 import { isBuiltinAgentEnabled } from "@/app/lib/appSettings";
 
 export const BACKUP_STATE_KEY = "weekly_backup";
@@ -28,7 +29,7 @@ export const buildBackupPayload = async (): Promise<BackupPayload> => {
     loadFamilyRoster(),
     loadAppBranding(),
     loadBoardPreferences(),
-    loadJohnnyRotation(),
+    isJohnnyRotationEnabled() ? loadJohnnyRotation() : Promise.resolve(null),
     loadAgentRules(),
     isBuiltinAgentEnabled(),
   ]);
