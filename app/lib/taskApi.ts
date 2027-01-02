@@ -6,6 +6,7 @@ import { loadFamilyRoster } from "@/app/lib/familyRosterStore";
 import { normalizeTaskType } from "@/app/lib/taskTypes";
 import { isPastOneOff } from "@/app/lib/taskFields";
 import { generateSaturdayJohnny, parseJohnnyOccurrenceId, updateJohnnyOccurrence } from "@/app/lib/johnnyRotation";
+import { isJohnnyRotationEnabled } from "@/app/lib/deployment";
 
 export type TaskRecord = {
   id: string;
@@ -236,6 +237,7 @@ export const listTasks = async (filters: {
       if (filters.recurring === false && task.isRecurring) return false;
       if (task.archived && !filters.includeArchived && filters.when !== "past") return false;
       if (task.isRecurring && task.dayIndex === 6 && /ג׳וני|ג'וני/.test(task.title)) return false;
+      if (!isJohnnyRotationEnabled() && (/ג׳וני|ג'וני/.test(task.title) || String(task.id).startsWith("johnny-"))) return false;
       return task.title !== "__JOHNNY_SUPPRESSED__";
     });
 

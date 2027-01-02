@@ -32,6 +32,24 @@ export const isOriginalHouseholdEnabled = (host = "") => {
   return String(process.env.VERCEL_PROJECT_NAME ?? "").toLowerCase() === "family-scheduler";
 };
 
+const johnnyRotationFlag = () =>
+  String(process.env.NEXT_PUBLIC_JOHNNY_ROTATION_ENABLED ?? process.env.JOHNNY_ROTATION_ENABLED ?? "")
+    .trim()
+    .toLowerCase();
+
+/**
+ * Saturday Johnny rotation. Default off.
+ * The friends project never gets it. The Malachi project stays on unless the flag is explicitly false.
+ */
+export const isJohnnyRotationEnabled = (host = "") => {
+  const runtimeHost = host || (typeof window !== "undefined" ? window.location.host : "");
+  if (isFriendDeployment(runtimeHost)) return false;
+  const flag = johnnyRotationFlag();
+  if (flag === "1" || flag === "true" || flag === "yes") return true;
+  if (flag === "0" || flag === "false" || flag === "no") return false;
+  return isOriginalHouseholdEnabled(runtimeHost);
+};
+
 export const appMetadataBase = (): URL => {
   const candidates = [
     process.env.VERCEL_PROJECT_PRODUCTION_URL,

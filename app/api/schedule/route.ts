@@ -20,6 +20,7 @@ import { inferNotificationCategory, sharedNotificationCategory } from "@/app/lib
 import { resolveGeminiApiKey } from "@/app/lib/llmKeys";
 import { readBearerToken, requireApiAuth, requireFamilySession } from "@/app/lib/requireAuth";
 import { generateSaturdayJohnny, parseJohnnyOccurrenceId, updateJohnnyOccurrence } from "@/app/lib/johnnyRotation";
+import { isJohnnyRotationEnabled } from "@/app/lib/deployment";
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -890,7 +891,9 @@ async function handleGet(request: NextRequest, timing?: { authMs: number; totalS
     }).filter((event) => {
       if (event.archived) return false;
       if (isPastOneOff(event.date, event.isRecurring)) return false;
-      const saturdayJohnny = event.dayIndex === 6 && /ג׳וני|ג'וני/.test(String(event.title || "")) && event.isRecurring;
+      const johnnyTitle = /ג׳וני|ג'וני/.test(String(event.title || ""));
+      if (!isJohnnyRotationEnabled() && (johnnyTitle || String(event.id).startsWith("johnny-"))) return false;
+      const saturdayJohnny = event.dayIndex === 6 && johnnyTitle && event.isRecurring;
       return !saturdayJohnny;
     });
 

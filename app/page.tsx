@@ -35,6 +35,7 @@ import {
   fallbackRoster,
   hydrateStoredMembers,
   isOriginalHouseholdEnabled,
+  isJohnnyRotationEnabled,
   isFriendDeployment,
   isPlaceholderMemberName,
   looksLikeMemberId,
@@ -1926,7 +1927,7 @@ type CreateWeekDaysOptions = {
   johnnySuppressedIds?: Set<string>;
 };
 
-const isBuiltinJohnnyEnabled = () => isOriginalHouseholdEnabled();
+const isBuiltinJohnnyEnabled = () => isJohnnyRotationEnabled();
 
 const createWeekDays = (
   weekStart: Date,

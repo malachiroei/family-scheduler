@@ -1,4 +1,5 @@
 import { sql, sqlJson, sqlRead } from "@/app/lib/db";
+import { isFriendDeployment, isJohnnyRotationEnabled } from "@/app/lib/deployment";
 import { parseFlexibleDate } from "@/app/lib/scheduleDate";
 
 export const JOHNNY_ROTATION_STATE_KEY = "johnny_saturday_rotation";
@@ -129,6 +130,10 @@ export const saveJohnnyRotation = async (state: JohnnyRotationState) => {
 };
 
 export const ensureJohnnyRotationStored = async () => {
+  if (!isJohnnyRotationEnabled()) {
+    await purgeDisabledJohnny();
+    return { ...DEFAULT_JOHNNY_ROTATION, overrides: {} };
+  }
   const current = await loadJohnnyRotation();
   if (!current.anchorSaturday) return saveJohnnyRotation(DEFAULT_JOHNNY_ROTATION);
   const stored = await sql`SELECT 1 FROM scheduler_state WHERE state_key = ${JOHNNY_ROTATION_STATE_KEY} LIMIT 1`;
@@ -186,12 +191,40 @@ export const buildSaturdayJohnnyOccurrences = (
   return out;
 };
 
+let johnnyPurge: Promise<void> | null = null;
+
+/** Drop cloned Johnny rows and the Saturday rotation state when this deployment has the rotation off. */
+export const purgeDisabledJohnny = async () => {
+  if (isJohnnyRotationEnabled() || !isFriendDeployment()) return;
+  if (!johnnyPurge) {
+    johnnyPurge = (async () => {
+      await sql`DELETE FROM scheduler_state WHERE state_key = ${JOHNNY_ROTATION_STATE_KEY}`;
+      await sql`
+        DELETE FROM schedule
+        WHERE id::text LIKE 'johnny-%'
+           OR title = '__JOHNNY_SUPPRESSED__'
+           OR title LIKE '%ג׳וני%'
+           OR title LIKE '%ג''וני%'
+      `;
+    })().catch((error) => {
+      johnnyPurge = null;
+      throw error;
+    });
+  }
+  await johnnyPurge;
+};
+
 export const generateSaturdayJohnny = async (from: string, to: string): Promise<JohnnyOccurrence[]> => {
+  if (!isJohnnyRotationEnabled()) {
+    await purgeDisabledJohnny();
+    return [];
+  }
   const state = await loadJohnnyRotation();
   return buildSaturdayJohnnyOccurrences(state, from, to);
 };
 
 export const updateJohnnyOccurrence = async (id: string, patch: { child?: string | null; skip?: boolean }) => {
+  if (!isJohnnyRotationEnabled()) return null;
   const parsed = parseJohnnyOccurrenceId(id);
   if (!parsed) return null;
   const state = await ensureJohnnyRotationStored();
